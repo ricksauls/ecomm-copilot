@@ -1,6 +1,14 @@
 # DISCOtech (ecomm-copilot) — Session Handoff
 
-_Last updated: 2026-11-11 (session 65 — **Performance-tab table + card changes across all three tabs**, branched off
+_Last updated: 2026-12-15 (doc catch-up adding the missing **session 66** block below — S66/#95 shipped to main
+`bdb8d42` on 2026-11-10 but was merged without a handoff update, so this header sat at S65 until now). **Session 66
+(#95, LIVE on main `bdb8d42`)** — every Performance trend chart (Search Rank / Share of Search / Content Readiness,
+brand view AND item drill) now shows one `TREND_PERIODS` window with **Older/Newer pager links** that page back and
+forth through history at the selected granularity (wow/mom/qoq/yoy), the visible range labelled between the arrows;
+**headlines/KPIs stay on the current period — only the chart series page**, the pager hides when all data fits one
+window, and the Content Readiness drill was reworked from ~26 per-scoring-run points to **one point per completed
+period** to match the other tabs' 6-point axis. 943 tests pass (+4), ruff clean, CI run 42762006698 + Deploy
+42762384842 both green. Prior session 65 (2026-11-11) — **Performance-tab table + card changes across all three tabs**, branched off
 main `18d987f` after S64 #91 LIVE. **Code SHIPPED: PR #93 MERGED to main `72b4056`** (squash). Doc note: the S64-docs
 **PR #92 was merged from an EARLIER snapshot** (squashed as "session 64", `415e24c`) **before this S65 block was
 pushed**, so it landed the S64 block only — this **separate docs PR (`docs/handoff-s65`) re-adds the missing S65
@@ -35,6 +43,43 @@ dimension still shows "No changes recommended — looks good" (same logic as the
 removed $250 one-time-snapshot card); ruff **0.17.4** patch bump available whenever wanted; the weekly commerce-fact
 snapshot builder kept in `_perf_item_detail` for reuse, placement undecided. S64 block (unchanged) is below this S65
 block.)_
+
+---
+
+## Session 66 — Performance trend charts page through history in 6-period windows (#95)
+
+**Shipped + LIVE** (PR #95 merged to main `bdb8d42`; CI run 42762006698 + Deploy run 42762384842 both green). Every
+Performance-screen trend chart — Search Rank / Share of Search / Content Readiness, brand view AND item drill — now
+shows a single `TREND_PERIODS` window and gains **Older / Newer pager links** that shift that window back and forth
+through history at the selected granularity (wow / mom / qoq / yoy), with the visible range labelled between the
+arrows. **943 tests pass** (+4 over S65's 939), ruff clean.
+
+**How it works.**
+- **`ci_analysis.py`:** new `TREND_PAGE_STEP` + `periods_ago()` (maps a date → window index) to bound the pager at the
+  true edge of data.
+- **`pages.py`:** a shared `_perf_window(off)` threads an `off` (window offset) through every trend builder — brand +
+  item rank/share, their Organic/Paid splits, the per-keyword drill series, and brand readiness. **Headlines/KPIs stay
+  on the current period; only the chart series page.** The route reads and clamps `off`, derives
+  `can_older` / `can_newer` / `window_label` from the active scope's oldest reading, and **hides the pager entirely
+  when all data fits one window**.
+- **Content Readiness drill:** converted from per-scoring-run (~26 points) to **one point per completed period** (the
+  latest run on/before each period's close) via new `_readiness_window_points`, so it now matches the other tabs'
+  6-point windowed axis — while its headline KPI still reflects the item's current state. (This supersedes S65's
+  readiness label-thinning fix, which existed only to cope with the old ~26-point series.)
+- **Links:** every trend-chart link carries `off`; changing brand / item / tab / period **resets to the most-recent
+  window**. The pager is **server-rendered and CSP-safe** (`.perf-pager`, no inline handlers).
+- **Bounds:** new `earliest_reading_date` / `earliest_readiness_date` helpers back the window clamp.
+
+**Tests (+4):** `periods_ago` mapping (`test_ci_analysis.py`); readiness-drill windowing (≤6 points, headline
+unaffected by paging) + route-level pager appearance / clamp / paging (`test_pages.py`).
+
+**Files (8):** `app/ci_analysis.py`, `app/jobs.py`, `app/portfolio_perf.py`, `app/routes/pages.py`,
+`app/static/css/workspace.css`, `app/templates/app/insights_performance.html`, `tests/test_ci_analysis.py`,
+`tests/test_pages.py`.
+
+**Doc note:** this block was added as a late catch-up on 2026-12-15. The S66 code shipped to main on 2026-11-10
+(commit date Nov 9), but PR #95 merged without a corresponding HANDOFF update, so the handoff header sat at S65 until
+now.
 
 ---
 
