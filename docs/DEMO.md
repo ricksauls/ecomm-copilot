@@ -19,7 +19,7 @@ Both commands run on the droplet, from the demo clone (`ssh` in first).
 **Update the demo to the latest code (`main`):**
 
 ```bash
-cd /home/deploy/apps/ecomm-copilot-demo && GIT_SSH_COMMAND="ssh -i ~/.ssh/ecomm_deploy" git pull --ff-only && venv/bin/pip install -q -r requirements.txt && sudo -n systemctl restart ecomm-copilot-demo ecomm-copilot-demo-worker
+cd /home/deploy/apps/ecomm-copilot-demo && GIT_SSH_COMMAND="ssh -i ~/.ssh/ecomm_deploy" git pull --ff-only && venv/bin/pip install -q -r requirements.txt && sudo -n systemctl restart ecomm-copilot-demo && sudo -n systemctl restart ecomm-copilot-demo-worker
 ```
 
 **Re-seed the demo data (re-anchor the dates to today):**
@@ -77,7 +77,7 @@ through, and nothing changes under you mid-presentation.
 ## 2. Update the demo to the latest code
 
 ```bash
-cd /home/deploy/apps/ecomm-copilot-demo && GIT_SSH_COMMAND="ssh -i ~/.ssh/ecomm_deploy" git pull --ff-only && venv/bin/pip install -q -r requirements.txt && sudo -n systemctl restart ecomm-copilot-demo ecomm-copilot-demo-worker
+cd /home/deploy/apps/ecomm-copilot-demo && GIT_SSH_COMMAND="ssh -i ~/.ssh/ecomm_deploy" git pull --ff-only && venv/bin/pip install -q -r requirements.txt && sudo -n systemctl restart ecomm-copilot-demo && sudo -n systemctl restart ecomm-copilot-demo-worker
 ```
 
 - Pulls the latest commits for the branch the demo clone is on — currently `main`,
@@ -88,6 +88,12 @@ cd /home/deploy/apps/ecomm-copilot-demo && GIT_SSH_COMMAND="ssh -i ~/.ssh/ecomm_
   command whenever you want the demo to catch up — on your schedule, not prod's.
 - `pip install` picks up any new dependencies; the restart runs the app's additive
   schema migrations automatically.
+- **The restart is two separate `sudo` calls on purpose.** The deploy user's
+  passwordless-sudo allowlist grants each demo unit *individually*
+  (`systemctl restart ecomm-copilot-demo` and `… ecomm-copilot-demo-worker` as
+  distinct commands). Restarting both in one `systemctl restart a b` invocation
+  does **not** match the allowlist and falls through to the password-required
+  catch-all, so it fails with *"sudo: a password is required."* Keep them split.
 - **Untouched by an update:** your seeded data (in the demo's own `app.db`) and the
   demo `.env`. A code update does not reset the demo story.
 - `--ff-only` is a safety net. If it ever errors with *"Not possible to
