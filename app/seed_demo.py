@@ -37,6 +37,19 @@ The demo user must already exist (create it once via the admin "provision user"
 screen). Alternatively pass ``--create-user`` with the ``DEMO_ACCOUNT_PASSWORD``
 environment variable set, and the script will create a local account; the plaintext
 password is hashed before it is stored and is never logged.
+
+``--email`` is the account that **owns** the seeded portfolio. To have an *admin*
+own the data while a separate demo login still sees the whole story, make the
+admin the owner and add ``--viewer-email``::
+
+    python -m app.seed_demo --email admin@example.com \\
+        --viewer-email demo@example.com --reset
+
+``--viewer-email`` grants that (already-existing) account a whole-portfolio view
+grant after seeding. The viewer becomes a user-role *helper* (see app.access): it
+can view every brand but cannot add, import, or delete items — only the owner can.
+The grant lives in ``portfolio_grants`` (untouched by ``--reset``) and is
+re-applied idempotently each run, so re-seeding never strips a viewer's access.
 """
 
 import argparse
@@ -316,6 +329,54 @@ def _resolve_user(conn: sqlite3.Connection, email: str, create: bool) -> int:
     )
     logger.info("Created demo account user_id=%s", cur.lastrowid)
     return int(cur.lastrowid)
+
+
+def _grant_all(conn: sqlite3.Connection, owner_id: int, viewer_email: str) -> int:
+    """Give an existing account whole-portfolio ('all') view access to owner_id's data.
+
+    This is what lets a demo login still see the full story when the seeded data is
+    owned by a *different* (admin) account. The access resolver (app.access) only
+    ever lets a non-admin reach someone else's portfolio through a grant, so without
+    this the demo login would resolve to its own empty portfolio and see nothing.
+
+    Idempotent: the ``portfolio_grants`` dedupe unique index folds a repeat run into
+    a no-op, and ``--reset`` never touches the grants table, so re-seeding keeps a
+    viewer's access intact. Returns the viewer's user id.
+    """
+    viewer_email = viewer_email.strip().lower()
+    row = conn.execute(
+        "SELECT id, role FROM users WHERE email = ?", (viewer_email,)
+    ).fetchone()
+    if not row:
+        raise SystemExit(
+            f"No account for viewer {viewer_email!r}. The --viewer-email account "
+            "must already exist (create it in the admin 'provision user' screen)."
+        )
+    viewer_id = int(row["id"])
+    if viewer_id == owner_id:
+        raise SystemExit(
+            "--viewer-email must differ from --email; the owner already sees "
+            "its whole portfolio."
+        )
+    if (row["role"] or "") == "admin":
+        # Admins resolve to their OWN portfolio and never consult grants (see
+        # app.access.resolve_item_scope), so granting an admin has no effect. Warn
+        # rather than fail: the seed itself is still valid.
+        logger.warning(
+            "Viewer %s is an admin; the 'all' grant will have NO effect — admins "
+            "only ever see their own portfolio. Make the viewer a user-role account.",
+            viewer_email,
+        )
+    # created_at defaults to datetime('now'); INSERT OR IGNORE makes a re-run a no-op.
+    conn.execute(
+        "INSERT OR IGNORE INTO portfolio_grants "
+        "(owner_user_id, grantee_user_id, scope_type, scope_ref) "
+        "VALUES (?, ?, 'all', NULL)",
+        (owner_id, viewer_id),
+    )
+    logger.info("Granted whole-portfolio view access: owner_id=%s -> viewer_id=%s (%s)",
+                owner_id, viewer_id, viewer_email)
+    return viewer_id
 
 
 def _reset(conn: sqlite3.Connection, user_id: int) -> None:
@@ -652,7 +713,13 @@ def main(argv: list[str] | None = None) -> int:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
     parser = argparse.ArgumentParser(description="Seed the DISCOtech demo account.")
-    parser.add_argument("--email", required=True, help="demo account email")
+    parser.add_argument("--email", required=True,
+                        help="email of the account that OWNS the seeded portfolio "
+                             "(use an admin here when you also pass --viewer-email)")
+    parser.add_argument("--viewer-email",
+                        help="grant this existing account whole-portfolio view access "
+                             "after seeding, so a non-owner demo login still sees "
+                             "everything (it becomes a view-only helper)")
     parser.add_argument("--days", type=int, default=DEFAULT_DAYS,
                         help=f"days of history to backfill (default {DEFAULT_DAYS})")
     parser.add_argument("--reset", action="store_true",
@@ -688,6 +755,9 @@ def main(argv: list[str] | None = None) -> int:
             _reset(conn, user_id)
 
         counts = seed(conn, user_id, args.days)
+        # Optional: let a separate (non-owner) login view the whole seeded story.
+        if args.viewer_email:
+            _grant_all(conn, user_id, args.viewer_email)
         conn.commit()
     except Exception:
         conn.rollback()
