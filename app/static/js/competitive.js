@@ -150,6 +150,62 @@
       }
     });
 
+    // Hover-value tooltip: a vertical guide + highlight dot driven by a transparent
+    // hit rect over the plot, with a .perf-tip listing each brand's value at the
+    // nearest period. Delegated to the shared ChartTip helper (charttip.js, loaded
+    // first) so this file doesn't duplicate the positioning logic; the chart still
+    // draws fine if that script is somehow absent. Appended last so the hit rect
+    // sits on top; the guide/dot are inert.
+    var host = container.closest(".chart-card") || container;
+    if (window.ChartTip && n >= 1) {
+      var guide = el("line", { x1: PAD_L, x2: PAD_L, y1: PAD_T, y2: PAD_T + plotH,
+        stroke: "#cbd5e1", "stroke-width": 1, "stroke-dasharray": "3 3",
+        "pointer-events": "none" });
+      guide.style.display = "none";
+      var hoverDot = el("circle", { r: 4, fill: (mine && mine.color) || "#356dff",
+        stroke: "#ffffff", "stroke-width": 2, "pointer-events": "none" });
+      hoverDot.style.display = "none";
+      var hit = el("rect", { x: PAD_L, y: PAD_T, width: plotW, height: plotH,
+        fill: "transparent", "pointer-events": "all" });
+      svg.appendChild(guide);
+      svg.appendChild(hoverDot);
+      svg.appendChild(hit);
+
+      // The brand whose point anchors the guide dot at index i: the own-brand line
+      // when it has a reading there, else the first series that does.
+      function anchorAt(i) {
+        if (mine && (mine.values || [])[i] != null) { return mine; }
+        for (var j = 0; j < series.length; j++) {
+          if ((series[j].values || [])[i] != null) { return series[j]; }
+        }
+        return null;
+      }
+      function fmtVal(v) {
+        return isRank ? "#" + v : (isPct ? v + "%" : "" + v);
+      }
+
+      window.ChartTip.wireLineHover(host, svg, {
+        W: W, H: H, n: n,
+        xs: labels.map(function (_, i) { return x(i); }),
+        dates: labels,
+        rows: function (i) {
+          var out = [];
+          series.forEach(function (s) {
+            var v = (s.values || [])[i];
+            if (v == null) { return; }  // null/undefined = a gap in that brand's line
+            out.push([s.name + (s.mine ? " (you)" : ""), fmtVal(v), s.color]);
+          });
+          return out;
+        },
+        dotAt: function (i) {
+          var a = anchorAt(i);
+          var v = a ? (a.values || [])[i] : null;
+          return { x: x(i), y: v != null ? y(v) : PAD_T };
+        },
+        guide: guide, dot: hoverDot, hit: hit
+      });
+    }
+
     container.innerHTML = "";
     container.appendChild(svg);
   }

@@ -214,6 +214,10 @@ def test_competitive_rank_tab_renders_leaderboard_and_nav(client, auth, app):
     assert "Top competitors by search ranking" in body
     assert "Frank" in body                           # the competitor leaderboard row (name is HTML-escaped)
     assert "competitive.js" in body                  # the trend/controls script is wired
+    # charttip.js supplies the chart's hover tooltip and must load BEFORE
+    # competitive.js (which calls window.ChartTip.wireLineHover).
+    assert "charttip.js" in body
+    assert body.index("charttip.js") < body.index("competitive.js")
 
 
 def test_competitive_paid_tab_renders(client, auth, app):

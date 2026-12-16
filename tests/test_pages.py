@@ -1299,6 +1299,45 @@ def test_sparkline_spec_scales_and_signs_direction():
     assert ys == {str(_SPARK_H / 2)}
 
 
+def test_sparkline_hover_hits_label_per_point():
+    # Each point gets a transparent hover target (charttip.js tooltip): "<date> ·
+    # <value>" when dates are supplied, else the value alone. Integer-valued
+    # readings (lead counts) drop the trailing ".0".
+    from app.routes.pages import _sparkline
+
+    with_dates = _sparkline([3.0, 5.0], dates=["Aug 10–16", "Aug 17–23"])
+    assert len(with_dates["hits"]) == 2
+    assert with_dates["hits"][0]["label"] == "Aug 10–16 · 3"   # whole -> no ".0"
+    assert with_dates["hits"][1]["label"] == "Aug 17–23 · 5"
+    # Hit coords coincide with the plotted points (same xy()), so the target sits
+    # on the dot it describes.
+    first_pt = _sparkline([3.0, 5.0])["points"].split()[0]
+    assert (str(with_dates["hits"][0]["x"]) + "," + str(with_dates["hits"][0]["y"])) == first_pt
+
+    # No dates -> value-only labels; a fractional value keeps one decimal.
+    bare = _sparkline([2.5, 4.0])
+    assert bare["hits"][0]["label"] == "2.5"
+    assert bare["hits"][1]["label"] == "4"
+
+
+def test_card_chart_emits_hover_points():
+    # _card_chart carries per-point hover data for charttip.js: viewBox coords, the
+    # period label, and the metric value formatted by kind ("#N" for rank, "N%" for
+    # share). The points align 1:1 with the drawn line.
+    from app.routes.pages import _card_chart
+
+    rank = _card_chart([3.0, 1.0], ["Aug 10", "Aug 17"], "rank")
+    assert [p["value"] for p in rank["points"]] == ["#3", "#1"]
+    assert [p["date"] for p in rank["points"]] == ["Aug 10", "Aug 17"]
+    assert len(rank["points"]) == len(rank["line"].split())   # one point per reading
+
+    share = _card_chart([12.0, 18.5], ["Aug 10", "Aug 17"], "share")
+    assert [p["value"] for p in share["points"]] == ["12.0%", "18.5%"]
+
+    # Too few points to draw a line -> no chart (and so no hover data) at all.
+    assert _card_chart([5.0], ["Aug 10"], "share") is None
+
+
 def test_dashboard_header_lifts_controls_and_uses_context_line(client, auth, app):
     # The brand/period controls live in the page header (not a separate low row),
     # and the old stacked "Your Summary" block is now a slim brand·period context
@@ -1416,6 +1455,11 @@ def test_dashboard_opportunities_rank_content_and_competitive_gaps(client, auth,
     assert b"opp-row" in body
     assert b"opp-meter-wrap" in body   # content rows use the proportion meter
     assert b"opp-spark" in body        # the competitive row uses the trend sparkline
+    # The sparkline now carries per-point hover targets + the tooltip script, so it
+    # matches the CI screens' hover behaviour (charttip.js reuses .ci-spark-hit).
+    assert b"ci-spark-hit" in body
+    assert b"data-value=" in body
+    assert b"js/charttip.js" in body
     assert b"Improve images on 1 product" in body
     assert b"Strengthen copy on 1 product" in body
     assert b"Win back 1 keyword" in body
