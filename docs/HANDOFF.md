@@ -46,6 +46,41 @@ block.)_
 
 ---
 
+## Next session — planned work (backlog)
+
+_Added 2026-12-15. A to-do list for the next working session; nothing here is started yet._
+
+1. **Chart hover tooltips — parity across all screens (cosmetic).** Some chart surfaces show
+   per-point values on hover, others don't. The **Performance** trend charts got hover tooltips in
+   **S61 (#86)** via `app/static/js/performance.js`'s `drawTrend`, but the **Dashboard** cards (and
+   possibly Competitive / Reports charts) do **not** have it. Audit every chart surface and add
+   consistent hover-value tooltips where missing — reuse the existing `performance.js` tooltip
+   approach rather than adding a charting library (server-rendered, CSP-safe, no inline handlers).
+
+2. **Seed more competitive data (Competitive Tracking + Competitive Intelligence).** The demo
+   seeder already builds one monitoring group per brand with share-of-search history
+   (`_seed_ci_group` / `_seed_ci_run` in `app/seed_demo.py`), plus occasional headline-ad units.
+   Goal: a richer competitive story — more groups/keywords/competitors, fuller CI (ad units,
+   organic/paid detail), so the Competitive screens read as complete in the demo. **Scope to
+   confirm:** is this expanding the demo seeder, or seeding real/other accounts? (Remember the demo
+   is now owned by `ricksauls1@gmail.com` with `demo@` as a view-only helper — seed under the owner,
+   `--viewer-email demo@...`; see DEMO.md.)
+
+3. **Reports — add graphs.** The generated Business Report decks (PDF via reportlab, PPTX via
+   python-pptx — `app/report_pdf.py` / `app/report_pptx.py`) are currently table/text-based. Add
+   charts/graphs to the decks so they're more visual. Pure-Python render, no API cost (keep it that
+   way — see [[project_ecomm_reporting]]).
+
+4. **Landing-page redesign + repositioning (`app/templates/.../landing.html`).** Two goals together:
+   (a) refresh the page to reflect the **current** app (it still advertises the **removed** $250
+   one-time-snapshot "At A Glance" CI card + a separate Monitoring card — the long-deferred redesign);
+   and (b) reposition the pitch toward **agency / account-manager businesses** (which the
+   helper-access grant model fits) **rather than self-serve**. Note: open self-signup is currently
+   ON (we discussed but deferred locking it down) — an agency-sold model likely means moving away
+   from public signup, so revisit the **signup-lockdown** question as part of this.
+
+---
+
 ## Session 66 — Performance trend charts page through history in 6-period windows (#95)
 
 **Shipped + LIVE** (PR #95 merged to main `bdb8d42`; CI run 42762006698 + Deploy run 42762384842 both green). Every
