@@ -6,7 +6,12 @@ app from production — its own clone, its own database, its own login — so yo
 show the product against a stable, curated story without touching production data.
 
 - **URL:** https://demo.ecomm-copilot.com
-- **Login:** `demo@ecomm-copilot.com`
+- **Owner:** the seeded portfolio is **owned by the admin account**
+  `ricksauls1@gmail.com`.
+- **Demo login:** `demo@ecomm-copilot.com` is a **view-only** login — it sees the
+  whole story through a whole-portfolio grant, but as a *helper* it cannot add,
+  toggle tracking, or delete items. Present as the **owner** (`ricksauls1@gmail.com`)
+  for the live Portfolio-management beat (adding a sandbox item, toggling tracking).
 - **On the droplet:** `/home/deploy/apps/ecomm-copilot-demo` (services
   `ecomm-copilot-demo` + `ecomm-copilot-demo-worker`, gunicorn on `127.0.0.1:8003`)
 
@@ -25,7 +30,7 @@ cd /home/deploy/apps/ecomm-copilot-demo && GIT_SSH_COMMAND="ssh -i ~/.ssh/ecomm_
 **Re-seed the demo data (re-anchor the dates to today):**
 
 ```bash
-cd /home/deploy/apps/ecomm-copilot-demo && venv/bin/python -m app.seed_demo --email demo@ecomm-copilot.com --reset
+cd /home/deploy/apps/ecomm-copilot-demo && venv/bin/python -m app.seed_demo --email ricksauls1@gmail.com --viewer-email demo@ecomm-copilot.com --reset
 ```
 
 ---
@@ -105,7 +110,7 @@ cd /home/deploy/apps/ecomm-copilot-demo && GIT_SSH_COMMAND="ssh -i ~/.ssh/ecomm_
 ## 3. Re-seed the data (keep it date-current)
 
 ```bash
-cd /home/deploy/apps/ecomm-copilot-demo && venv/bin/python -m app.seed_demo --email demo@ecomm-copilot.com --reset
+cd /home/deploy/apps/ecomm-copilot-demo && venv/bin/python -m app.seed_demo --email ricksauls1@gmail.com --viewer-email demo@ecomm-copilot.com --reset
 ```
 
 **Why this is needed over time.** The Dashboard and Insights always compute "last
@@ -124,12 +129,18 @@ The **Week view goes stale first** — within a couple of weeks. Re-seeding rebu
 the *identical* story (the generator is deterministic) but ends it at the current
 date, so every view is full again.
 
-- **No password needed.** The account already exists, so there's no
-  `--create-user` / `DEMO_ACCOUNT_PASSWORD`. The demo login is unchanged by
+- **No password needed.** Both accounts already exist, so there's no
+  `--create-user` / `DEMO_ACCOUNT_PASSWORD`. Neither login's password is changed by
   `--reset`.
-- `--reset` only wipes the seeded content (the 4 showcase + 4 sandbox items, the 4
-  demo CI groups, and the demo readiness scores) and rebuilds it — nothing else on
-  the account is affected.
+- **Owner + viewer.** `--email ricksauls1@gmail.com` seeds the data **under the
+  admin owner**; `--viewer-email demo@ecomm-copilot.com` re-applies the demo
+  login's whole-portfolio view grant. The grant lives in `portfolio_grants` (which
+  `--reset` never touches) and is written idempotently, so re-seeding keeps the
+  demo login's access intact — this is what stops a re-seed from "losing" the
+  demo's view of the brands.
+- `--reset` only wipes the seeded content **for the owner** (the 4 showcase + 4
+  sandbox items, the 4 demo CI groups, and the demo readiness scores) and rebuilds
+  it — nothing else on either account is affected.
 
 **When to run it:** before a demo if it's been a week or more since the last seed,
 or on a regular cadence if you demo often. (This can be automated with a small

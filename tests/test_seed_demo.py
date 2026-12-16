@@ -10,7 +10,10 @@ Covers three things the demo depends on:
 import sqlite3
 from datetime import date, timedelta
 
+import pytest
+
 from app import (
+    access,
     db,
     enqueue_item_tracking,
     item_rank,
@@ -212,3 +215,66 @@ def test_seed_reset_is_idempotent_and_spares_real_items(app):
         assert conn.execute(
             "SELECT COUNT(*) c FROM portfolio_items WHERE id = ?", (real_pk,)
         ).fetchone()["c"] == 1
+
+
+# ── Viewer grant (owner/helper split) ──────────────────────────────────────────
+
+def test_viewer_grant_gives_helper_full_portfolio_access(app):
+    """Seeding under an owner + --viewer-email lets the viewer see the whole story.
+
+    Mirrors the demo setup: an admin owns the data, a separate user-role login is
+    granted whole-portfolio view access and resolves to the owner's full portfolio.
+    """
+    with app.app_context():
+        conn = get_db()
+        owner_id = create_local_user("owner@example.com", "password123")
+        viewer_id = create_local_user("viewer@example.com", "password123")
+
+        seed_demo.seed(conn, owner_id, days=30)
+        returned = seed_demo._grant_all(conn, owner_id, "viewer@example.com")
+        conn.commit()
+        assert returned == viewer_id
+
+        # Exactly one 'all' grant, owner -> viewer.
+        rows = conn.execute(
+            "SELECT owner_user_id, grantee_user_id, scope_type, scope_ref "
+            "FROM portfolio_grants"
+        ).fetchall()
+        assert len(rows) == 1
+        assert tuple(rows[0]) == (owner_id, viewer_id, "all", None)
+
+        # The viewer resolves — through app.access — to the owner's whole portfolio.
+        viewer = conn.execute(
+            "SELECT * FROM users WHERE id = ?", (viewer_id,)
+        ).fetchone()
+        scope = access.resolve_item_scope(conn, viewer)
+        assert scope.owner_id == owner_id
+        assert scope.unrestricted and not scope.denied
+        ci = access.resolve_ci_scope(conn, viewer)
+        assert ci.owner_id == owner_id and ci.unrestricted
+        assert access.is_helper(conn, viewer) is True
+
+
+def test_viewer_grant_is_idempotent(app):
+    """Re-running the grant (every re-seed does) never duplicates the row."""
+    with app.app_context():
+        conn = get_db()
+        owner_id = create_local_user("o2@example.com", "password123")
+        create_local_user("v2@example.com", "password123")
+        seed_demo._grant_all(conn, owner_id, "v2@example.com")
+        seed_demo._grant_all(conn, owner_id, "v2@example.com")
+        conn.commit()
+        assert conn.execute(
+            "SELECT COUNT(*) c FROM portfolio_grants"
+        ).fetchone()["c"] == 1
+
+
+def test_viewer_grant_rejects_self_and_missing(app):
+    """A grant to the owner itself, or to a nonexistent account, is a hard error."""
+    with app.app_context():
+        conn = get_db()
+        owner_id = create_local_user("o3@example.com", "password123")
+        with pytest.raises(SystemExit):
+            seed_demo._grant_all(conn, owner_id, "o3@example.com")  # self
+        with pytest.raises(SystemExit):
+            seed_demo._grant_all(conn, owner_id, "nobody@example.com")  # missing
