@@ -33,7 +33,7 @@ def _split_for_row(item_key: str, item_slots: int, total_slots: int):
 def _resolve_user(conn, email):
     row = conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
     if not row:
-        sys.exit("No user found for email %r in this database." % email)
+        sys.exit(f"No user found for email {email!r} in this database.")
     return int(row[0])
 
 
@@ -49,9 +49,9 @@ def backfill(conn, uid, apply):
     for rid, item_key, item_slots, total_slots in rows:
         isp, tsp = _split_for_row(item_key or str(rid), item_slots or 0, total_slots or 0)
         updates.append((isp, tsp, rid))
-    print("Backfill: %d historical reading(s) would get an organic/paid split." % len(updates))
-    for u in updates[:3]:
-        print("  sample item_sponsored=%d total_sponsored=%d (id=%d)" % u)
+    print(f"Backfill: {len(updates)} historical reading(s) would get an organic/paid split.")
+    for isp_s, tsp_s, rid_s in updates[:3]:
+        print(f"  sample item_sponsored={isp_s} total_sponsored={tsp_s} (id={rid_s})")
     if apply and updates:
         conn.executemany(
             "UPDATE portfolio_rank_readings "
@@ -59,7 +59,7 @@ def backfill(conn, uid, apply):
             updates,
         )
         conn.commit()
-        print("APPLIED: wrote the split onto %d reading(s)." % len(updates))
+        print(f"APPLIED: wrote the split onto {len(updates)} reading(s).")
     elif not apply:
         print("Dry run - nothing written. Re-run with --apply to write.")
     return len(updates)
@@ -71,7 +71,7 @@ def revert(conn, uid, cutoff, apply):
         "WHERE user_id = ? AND captured_at < ? AND item_sponsored_slots IS NOT NULL",
         (uid, cutoff),
     ).fetchone()[0]
-    print("Revert: %d reading(s) before %s would have their split nulled." % (n, cutoff))
+    print(f"Revert: {n} reading(s) before {cutoff} would have their split nulled.")
     if apply and n:
         conn.execute(
             "UPDATE portfolio_rank_readings "
@@ -80,7 +80,7 @@ def revert(conn, uid, cutoff, apply):
             (uid, cutoff),
         )
         conn.commit()
-        print("APPLIED: reverted %d reading(s)." % n)
+        print(f"APPLIED: reverted {n} reading(s).")
     elif not apply:
         print("Dry run - nothing written. Re-run with --apply to revert.")
     return n
@@ -97,7 +97,7 @@ def main():
     conn = sqlite3.connect(args.db)
     try:
         uid = _resolve_user(conn, args.email)
-        print("Target: %s (user_id=%d) in %s" % (args.email, uid, args.db))
+        print(f"Target: {args.email} (user_id={uid}) in {args.db}")
         if args.revert:
             revert(conn, uid, args.cutoff, args.apply)
         else:
