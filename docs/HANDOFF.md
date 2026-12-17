@@ -1,6 +1,16 @@
 # DISCOtech (ecomm-copilot) — Session Handoff
 
-_Last updated: 2026-12-16 (**Session 68** — **Reports: add graphs (backlog item #3)**, shipped as **PR #107 MERGED to
+_Last updated: 2026-12-16 (**Session 69** — **Reports: Discovery deck + Content Readiness Scorecard redesign**, on
+branch `feature/report-discovery-slides`, **PR #110 OPEN** (not yet merged). Two deck changes beyond main, pure-Python
+(reportlab + python-pptx), **no API cost**: (1) the **Product Discovery** section gained per-product breakouts + richer
+visuals — per-item 48-slot Average-Search-Rank grids, a Share-of-Digital-Shelf rework mirroring the Search Rank layout,
+a new Share-of-Page-1-By-Product card slide, an Organic/Paid Placement-Mix trend chart, and bordered insight cards
+(`e1dd777`); (2) the **Content Readiness Scorecard** slide (`_readiness_slide`) was reformatted to the on-screen
+Content Scores look per the user's mockup — a blue "PRIMARY CONTENT" section header with a hairline rule, each content
+dimension in its own bordered panel with a tone-colored left bracket, and a pill-shaped score bar + large score +
+filled grade pill (new `_section_header` / `_grade_pill` in both renderers, new PPTX `_round_rect` + `TRACK` color,
+removed the now-unused `_bar`) (`c6ad49d`). **963 tests**, ruff clean; both renderers rendered + visually verified. See
+the **S69** block below. Prior **Session 68** — **Reports: add graphs (backlog item #3)**, shipped as **PR #107 MERGED to
 main `cbdd275`, CI + Deploy green → LIVE**. The Business Report decks (PDF via reportlab / PPTX via python-pptx, still
 pure-Python, no API cost) gain charts and per-item detail: the **Summary** slide now shows Discovery Drivers (Avg Rank
 + Share KPIs, dual-axis trend in PDF) and Conversion Drivers (Content Readiness + a **new Reviews & Ratings** tile with
@@ -102,6 +112,57 @@ _Added 2026-12-15. A to-do list for the next working session; nothing here is st
    helper-access grant model fits) **rather than self-serve**. Note: open self-signup is currently
    ON (we discussed but deferred locking it down) — an agency-sold model likely means moving away
    from public signup, so revisit the **signup-lockdown** question as part of this.
+
+---
+
+## Session 69 — Reports: Discovery deck + Content Readiness Scorecard redesign (PR #110, OPEN)
+
+**Branch `feature/report-discovery-slides`, PR #110 OPEN (not yet merged; this repo disallows GitHub auto-merge, so the
+user merges manually).** Two commits beyond main. Pure-Python render throughout (reportlab + python-pptx), **no API
+cost**. **963 tests pass** (+6 over S68's 956, all from the Discovery-deck commit), ruff clean. Both renderers consume
+the one dict from `report.assemble_business_report`.
+
+**Product Discovery deck — per-product breakouts + richer visuals (`e1dd777`).**
+- **Average Search Rank By Product** — per-item 48-slot placement grids (two per slide) after the brand placement
+  slide, each marking the item's avg rank; shared standard header.
+- **Share of Digital Shelf** — reworked to mirror the Search Rank layout (Share of Page 1 KPI + trend over Tracked
+  Products / Tracked Keywords) via a shared `_rank_like_slide`; drops the old stacked-bar/share table.
+- **Share of Page 1 By Product** — new slide of up to five per-product cards (product image, share %, organic/paid
+  placement counts).
+- **Organic vs. Paid Placement Mix** — adds a stacked Organic/Paid SOV trend chart beneath the two headline cards (new
+  `monitoring_placement_mix_trend` gives organic/paid as % of the whole page-1 shelf per period).
+- **Discovery Key Insights** — insights now render as bordered accent-bar cards.
+- Data plumbing: `portfolio_perf.tracked_items_with_readings` exposes raw slot counts; `report._item_share_detail`
+  builds per-item share; tracked products carry `image_path` + placement slot. Files: `app/ci_analysis.py`,
+  `app/portfolio_perf.py`, `app/report.py`, `app/report_pdf.py`, `app/report_pptx.py`, `tests/test_report.py` (+6).
+
+**Content Readiness Scorecard redesign (`c6ad49d`).** The scorecard slide (`_readiness_slide` in both renderers) was
+reformatted to mirror the on-screen Content Scores layout, from a flat label + bar + text-grade list into:
+- **Section header** — "PRIMARY CONTENT" in accent blue (uppercased, letter-spaced) with a 1pt `BORDER` hairline rule
+  running to the block's right edge. New `_section_header` in both renderers; the PPTX rule start is a fixed offset
+  because python-pptx can't measure rendered text (only the one short "Primary Content" section exists).
+- **Per-dimension panels** — each content dimension (Title, Key Features, Description, Imagery) sits in its own rounded,
+  bordered `CARD_BG` panel with a **left accent bracket** colored by the grade tone.
+- **Row contents** — a pill-shaped score **bar** (tone fill on a new `TRACK` light-gray track, fully rounded ends), a
+  large tone-colored **score** number (n/a when unscored), and a filled **grade pill** (new `_grade_pill`). Pill
+  horizontal padding is set to clear the stadium corner radius (`pad = h/2 + 5`) so the longest label ("Needs
+  Attention") doesn't collide with the rounded cap; the score column reserves width for it.
+- Tone-driven colors retained (`_TONE_COLOR` / `_TONE`), so a weak dimension reads amber/red, not green.
+- **Removed** the now-unused PDF `_bar` helper (the scorecard was its only caller). **Added** a PPTX `_round_rect`
+  helper (rounded-rectangle autoshape; `shp.adjustments[0]` = corner radius, 0.5 = full stadium) + a `TRACK` color in
+  both renderers. Files: `app/report_pdf.py`, `app/report_pptx.py` only.
+
+**GOTCHA (PPTX layout).** python-pptx can't measure rendered text, so the grade-pill width and the section-rule start
+are character-count estimates / fixed offsets, not measured. If a longer grade label or a second section is ever added,
+re-check those two numbers (verified here by dumping the slide's shape geometry, not just that the deck builds).
+
+**Verification.** 963 tests + ruff clean. Rendered a sample deck from the `tests/test_report.py` fixtures (Tabasco
+demo: Title 81 Good, Key Features 74 / Description 72 Needs Attention, Imagery 88 Good, overall 78) and viewed the
+scorecard PDF page; inspected the PPTX scorecard slide's shape geometry (pills anchor to the panel's inner right edge
+12.513in, bars/scores/brackets inside their panels, the "Needs Attention" pill at 1.51in clears the score column).
+
+**Still open (unchanged):** backlog #2 (seed more competitive data) and #4 (landing-page redesign + agency
+repositioning + the signup-lockdown question). No LibreOffice locally, so PPTX is verified by geometry, not rasterized.
 
 ---
 
