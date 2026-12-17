@@ -1,7 +1,29 @@
 # DISCOtech (ecomm-copilot) — Session Handoff
 
-_Last updated: 2026-12-16 (**Session 69** — **Reports: Discovery deck + Content Readiness Scorecard redesign**, on
-branch `feature/report-discovery-slides`, **PR #110 OPEN** (not yet merged). Two deck changes beyond main, pure-Python
+_Last updated: 2026-12-16 (**Session 70** — **Reports: Content Scores table, Ratings & Reviews slide, Priority Fixes
+rework + bookend close**, on branch `feature/report-discovery-slides`, **same PR #110 OPEN** (not yet merged), one
+commit `0702e44` beyond S69. Pure-Python (reportlab + python-pptx), **no API cost**, **971 tests pass** (+8 over S69's
+963), ruff clean, **CI green** on PR #110. Five slide changes, both renderers in parallel: (1) **Content Scores by
+Item** reformatted to a rich per-item table — overall score + letter grade (new `report.letter_grade`) and one
+color-coded cell per primary dimension carrying the score + a **cheap sub-metric** (title chars / bullet / word count,
+mined from the scorer's findings only — never re-scored or invented; `report._item_submetric` + `_item_score_rows`,
+fed by `jobs.readiness_items_detail` now carrying per-dim `findings`). (2) **NEW Ratings & Reviews Health slide** as its
+own deck section — Avg Star Rating + Total Reviews KPI cards (period deltas when a prior reading exists), a
+**reviews-by-item** bar chart colored by each product's rating (green ≥4 / amber ≥3 / red), and a By-Item rating/review
+table; new `tracking.ratings_by_item` + `report._ratings` / `_rating_tone`. (3) **Priority Fixes reworked** from
+one-row-per-item (`"{dim} scores N/100"`) to **one row per measured content gap**, built from the scorer's own counts
+against the app's **real** thresholds — 150-word description (High below the 80-word floor, else Medium), 50-75 char
+title (Low), 3-bullet minimum (Medium), **6-image** target (Medium) — with a **color-coded Impact** column and the
+scorer's own remedy as the action. **Drops the mockup's invalid "8-image" threshold** (the scorer targets 6+, so 7
+images is NOT a gap); emits nothing for a metric the scorer didn't state (`report._priority_fixes(detail_rows)` +
+`_desc_word_count` / `_bullet_count` / `_avail_dim`; now fed `detail_rows` instead of `breakdown`). (4) **Closing
+slide** now **bookends the cover** ("That's a wrap." + "Search & content readiness, covered." on the same Midnight
+field with the DISCOTECH label, accent tick and brand·period·Generated footer) instead of "Questions?". (5)
+**Grade-pill centering fix** — the non-embedded Helvetica-Bold renders ~1.26× wider in some PDF viewers (incl. the
+user's), so the pill is now sized for that widest case and the label seated on a ~1.13× mid-estimate of its rendered
+width, reading centered whether the viewer uses the standard metric or the wider substitute (was clipping / drifting
+right). See the **S70** block below. Prior **Session 69** — **Reports: Discovery deck + Content Readiness Scorecard
+redesign**, on branch `feature/report-discovery-slides`, **PR #110 OPEN** (not yet merged). Two deck changes beyond main, pure-Python
 (reportlab + python-pptx), **no API cost**: (1) the **Product Discovery** section gained per-product breakouts + richer
 visuals — per-item 48-slot Average-Search-Rank grids, a Share-of-Digital-Shelf rework mirroring the Search Rank layout,
 a new Share-of-Page-1-By-Product card slide, an Organic/Paid Placement-Mix trend chart, and bordered insight cards
@@ -112,6 +134,75 @@ _Added 2026-12-15. A to-do list for the next working session; nothing here is st
    helper-access grant model fits) **rather than self-serve**. Note: open self-signup is currently
    ON (we discussed but deferred locking it down) — an agency-sold model likely means moving away
    from public signup, so revisit the **signup-lockdown** question as part of this.
+
+---
+
+## Session 70 — Reports: Content Scores table, Ratings & Reviews slide, Priority Fixes rework + bookend close (PR #110, OPEN)
+
+**Branch `feature/report-discovery-slides`, PR #110 OPEN (same PR as S69; this repo disallows GitHub auto-merge, so the
+user merges manually).** One commit `0702e44` beyond S69. Pure-Python render throughout (reportlab + python-pptx), **no
+API cost**. **971 tests pass** (+8 over S69's 963), ruff clean, **CI green** on PR #110. Both renderers consume the one
+dict from `report.assemble_business_report`; every change was made in the PDF (`report_pdf.py`) and PPTX
+(`report_pptx.py`) renderer in parallel.
+
+**Content Scores by Item → rich per-item table.** Reformatted (per the user's mockup) from a plain list into a table
+with, per product: the **overall score + a letter grade** (new `report.letter_grade` — A ≥80 / B ≥60 / C <60, tones
+matching `grade()`), then **one color-coded cell per primary dimension** (Title, Key Features, Description, Imagery)
+showing the dimension score (tone-colored) + a **cheap sub-metric**. The sub-metric comes ONLY from already-stored data
+— the title's char count, or the bullet/word count the scorer wrote verbatim into its `findings` — never a re-score or a
+guess; a findings list without a count simply yields no sub-metric (`report._item_submetric`, `_item_score_rows`). This
+required `jobs._result_dim_detail` / `readiness_items_detail` to carry each dim's `findings` (previously only
+`recommendations`).
+
+**NEW Ratings & Reviews Health slide (own deck section, after Content Readiness).** Two KPI cards — **Avg Star Rating**
++ **Total Reviews** (period-over-period deltas when a completed prior period and a prior reading both exist) — over a
+**reviews-by-item bar chart** (each bar colored by that product's star rating: green ≥4.0 / amber ≥3.0 / red below) and
+a **By Item** rating/review table. New `tracking.ratings_by_item` (latest-per-item, brand-scoped, most-reviewed first,
+unrated items included) + `report._ratings` / `_rating_tone`. PDF draws a bare value-gridded bar chart
+(`_reviews_bar_chart`, nice-integer axis, value atop each bar); PPTX uses a **native editable clustered-column chart**
+with per-point colors + data labels (blank categories; the adjacent same-order table names the products). Degrades to a
+dashes / "No review data captured yet." empty state. **Honest-data note:** the mockup showed a 1★–5★ distribution, but
+the app only captures each product's *average* rating + review count (no per-star histogram), so the chart is
+reviews-by-item instead.
+
+**Priority Fixes reworked → one row per measured gap.** Was one row per item (`"{dim} scores N/100"`, generic action,
+impact = High for copy / Medium for imagery). Now `report._priority_fixes(detail_rows)` (fed `detail_rows`, not
+`breakdown`) emits **one row per concrete threshold miss**, grouped by product (worst overall first), each citing the
+scorer's own count against the app's **real** thresholds and graded by leverage:
+- **Description** words < 150 → "Description only Nw — below 150-word minimum", **High** below the scorer's 80-word
+  floor else **Medium** (`_desc_word_count`: parses the findings, reads an empty description as 0 words via the "Add a
+  description" rec).
+- **Key features** bullets < 3 → "Only N key features — below 3-bullet minimum", **Medium** (`_bullet_count`).
+- **Imagery** count < **6** → "Only N images — below the 6-image target", **Medium**. ⚠️ The mockup's "7 images — below
+  8-image ideal" was **dropped**: the scorer targets **6+**, so 7 images is NOT a gap — using 8 would misrepresent the
+  app.
+- **Title** chars outside 50-75 → "Title Nch — exceeds 75-char ideal" / "below 50-char minimum", **Low**.
+- Action = the scorer's canonical remedy per dimension (`_FIX_ACTION`). **Impact column is color-coded** (High=red,
+  Medium=amber, Low=muted) — PDF via a Paragraph `<font color>` tag, PPTX via a `(text, color, bold)` table cell. A
+  dimension that's unavailable or states no count yields no row (`_avail_dim`), so the slide never invents a number.
+  `max_rows` bumped to 13.
+
+**Closing slide bookends the cover.** `_close_slide` in both renderers now mirrors `_title_slide` — same Midnight field,
+DISCOTECH tracked label, accent tick and brand·period·Generated footer — with **"That's a wrap."** + "Search & content
+readiness, covered." replacing **"Questions?"** (user wanted a wrap, not an "Any questions?" slide).
+
+**Grade-pill centering fix (`_grade_pill`, both renderers).** reportlab's Helvetica-Bold isn't embedded, and some PDF
+viewers (incl. the user's) render it with a **~1.26× wider** substitute face — which made "Needs Attention" clip past
+the stadium cap, and made a naïve `drawCentredString` center the narrow *metric* while the wide glyphs drifted right
+(measured +12.5pt). Fix: size the pill for the **widest** case (1.26× metric + pad, so it never clips) but **seat the
+label on a ~1.13× mid-estimate** of its rendered width, so it reads centered whether the viewer uses the standard
+metric or the wider face (residual ≤4pt either way). PPTX pill widened to match (its text box already centers in
+PowerPoint's real-metric rendering). GOTCHA preserved: python-pptx can't measure text, so PPTX pill widths stay
+char-count estimates.
+
+**Verification.** 971 tests + ruff clean. Rendered sample decks from fixtures and viewed each new/changed slide as PDF;
+**used `qlmanage` (the macOS Quick Look / Preview rendering engine) to confirm the grade pills read centered in the
+user's actual viewer**, not just the pymupdf rasterizer; measured text-vs-pill offsets to confirm ≤4pt; dumped PPTX
+shape/chart/table geometry (no LibreOffice locally). New tests: `ratings_by_item`, `_rating_tone`, `_ratings` block,
+`_priority_fixes` per-metric rows + honest-skip, plus the fixture `_scored` now carries findings.
+
+**Still open (unchanged):** backlog #2 (seed more competitive data) and #4 (landing-page redesign + agency
+repositioning + the signup-lockdown question). PR #110 still OPEN (S69 + S70 together); merge is manual.
 
 ---
 
