@@ -1,6 +1,9 @@
 # DISCOtech (ecomm-copilot) — Session Handoff
 
-_Last updated: 2026-12-15 (doc catch-up adding the missing **session 66** block below — S66/#95 shipped to main
+_Last updated: 2026-12-16 (**Session 67** — hover-value chart-tooltip parity across the Dashboard summary-card trends,
+the Competitive Intelligence multi-brand chart, and the Dashboard opportunity sparklines; **PR #105 OPEN**, branched
+off main `7debb06`, not yet merged/LIVE. Clears backlog item #1. See the **S67** block below. Earlier 2026-12-15:
+doc catch-up adding the missing **session 66** block below — S66/#95 shipped to main
 `bdb8d42` on 2026-11-10 but was merged without a handoff update, so this header sat at S65 until now). **Session 66
 (#95, LIVE on main `bdb8d42`)** — every Performance trend chart (Search Rank / Share of Search / Content Readiness,
 brand view AND item drill) now shows one `TREND_PERIODS` window with **Older/Newer pager links** that page back and
@@ -50,12 +53,14 @@ block.)_
 
 _Added 2026-12-15. A to-do list for the next working session; nothing here is started yet._
 
-1. **Chart hover tooltips — parity across all screens (cosmetic).** Some chart surfaces show
-   per-point values on hover, others don't. The **Performance** trend charts got hover tooltips in
-   **S61 (#86)** via `app/static/js/performance.js`'s `drawTrend`, but the **Dashboard** cards (and
-   possibly Competitive / Reports charts) do **not** have it. Audit every chart surface and add
-   consistent hover-value tooltips where missing — reuse the existing `performance.js` tooltip
-   approach rather than adding a charting library (server-rendered, CSP-safe, no inline handlers).
+1. **✅ DONE — Session 67 (PR #105 OPEN).** Chart hover tooltips — parity across all screens
+   (cosmetic). Shipped: new shared `app/static/js/charttip.js` adds hover-value tooltips to the
+   **Dashboard** summary-card trends (`.ds-chart`), the **Competitive Intelligence** multi-brand
+   chart (`competitive.js` → `window.ChartTip.wireLineHover`), and the **Dashboard** opportunity
+   sparklines (`.opp-spark`), reusing the existing `.perf-tip` / `.ci-spark-tip` styles. Audit found
+   `.trk-spark` + the `_tracking_metric` sparklines are dead (built, not rendered), CI-View
+   sparklines already had tips, and **Reports** are static PDF/PPTX decks (that's item #3, not
+   hover). See the S67 block below.
 
 2. **Seed more competitive data (Competitive Tracking + Competitive Intelligence).** The demo
    seeder already builds one monitoring group per brand with share-of-search history
@@ -78,6 +83,55 @@ _Added 2026-12-15. A to-do list for the next working session; nothing here is st
    helper-access grant model fits) **rather than self-serve**. Note: open self-signup is currently
    ON (we discussed but deferred locking it down) — an agency-sold model likely means moving away
    from public signup, so revisit the **signup-lockdown** question as part of this.
+
+---
+
+## Session 67 — Hover-value chart-tooltip parity (PR #105)
+
+**PR #105 OPEN** (branch `feat/chart-tooltip-parity`, branched off main `7debb06`; **not yet merged/LIVE** — this repo
+disallows GitHub auto-merge, so the user merges manually). Clears **backlog item #1**: every chart surface that lacked
+a hover-value tooltip now has one, matching the Performance trend charts (which got theirs in S61 #86). **948 tests
+pass** (+5 over S66's 943), ruff clean, all three surfaces browser-verified on locally-seeded data (no console errors).
+
+**What & why.** Dependency-free, **CSP-safe** (external file, no inline handlers), pure enhancement — every chart
+renders server-side or via its own drawer and still reads fine with JS off. All new tips reuse the existing `.perf-tip`
+(line charts) and `.ci-spark-tip` (sparklines) styles, so **no new tooltip look** is introduced.
+
+**New `app/static/js/charttip.js`** — a shared helper that (1) self-wires the server-rendered Dashboard card trends
+(`.ds-chart[data-points]`) and sparkline hit targets (`.ci-spark-hit[data-value]`), and (2) exposes
+`window.ChartTip.wireLineHover(host, svg, cfg)` (modelled on `performance.js`'s `wireHover`, generalized to N series)
+for JS-drawn line charts.
+
+**Three surfaces fixed.**
+- **Dashboard summary-card trends (`.ds-chart`):** `_card_chart()` in `routes/pages.py` now emits a `points` list
+  (viewBox coords + period label + value formatted by kind: `#N` rank / `N%` share). The `card_chart` macro renders it
+  as `data-points`; charttip.js overlays a guide line + highlight dot + transparent hit rect and shows a date+value
+  `.perf-tip` hosted on the `.briefing-card`.
+- **Competitive Intelligence multi-brand chart (`competitive.js`):** after drawing, builds a `cfg` (shared x positions,
+  per-brand value rows + colour swatches, mine-anchored dot) and calls `window.ChartTip.wireLineHover`. `charttip.js`
+  loads **before** `competitive.js` in `insights_competitive.html` so `window.ChartTip` exists when it runs.
+- **Dashboard opportunity sparklines (`.opp-spark`):** `_sparkline()` gained an optional `dates` arg and now returns a
+  `hits` list (per-point coords + "`<period> · <value>`" label, value-only without dates); the `opp_spark` macro
+  renders transparent `.ci-spark-hit` circles with `data-value`, and the `_opportunities()` caller passes
+  `lead["trend_dates"]`. charttip.js wires them to a shared `.ci-spark-tip` on `<body>` — identical to the CI-View
+  sparklines.
+
+**Audit notes (intentionally untouched).** The `.trk-spark` macro and the `_tracking_metric` sparklines are **built
+but not rendered** (the commerce-fact snapshot was pulled from the item drill), so not live surfaces; the CI-View
+`.ci-spark` sparklines already had tooltips; `insights_opportunities` has no charts of its own; **Reports** are
+generated PDF/PPTX decks (static — that's backlog item #3, "add graphs", not hover).
+
+**Tests (+5).** `test_pages.py`: `_sparkline` hit labels (date·value, value-only, integer formatting) + `_card_chart`
+hover points (`#N`/`N%`, 1:1 with the line, `None` under 2 points) + the opp-spark route now asserts `ci-spark-hit` /
+`data-value` / `charttip.js`. `test_competitive.py`: asserts `charttip.js` loads **before** `competitive.js`.
+
+**Files (7).** `app/routes/pages.py`, `app/static/js/charttip.js` (new), `app/static/js/competitive.js`,
+`app/templates/app/dashboard.html`, `app/templates/app/insights_competitive.html`, `tests/test_pages.py`,
+`tests/test_competitive.py`.
+
+**Verification note.** Used a temporary local password on `demo@test.local` (restored afterward) and a fresh
+seeded local account `tips-verify@test.local` (`python -m app.seed_demo --create-user --reset`, LOCAL `app.db` only) to
+get populated charts for the browser check — the stock demo account had no CI run history locally so nothing rendered.
 
 ---
 

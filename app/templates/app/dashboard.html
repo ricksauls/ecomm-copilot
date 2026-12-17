@@ -26,7 +26,9 @@
    labels are precomputed in _card_chart() for the matching viewBox; the fill
    gradient + line are colored per card key in dashboard.css. #}
 {% macro card_chart(ch, key) -%}
-<svg class="ds-chart ds-chart-{{ key }}" viewBox="0 0 {{ ch.w }} {{ ch.h }}" role="img" aria-hidden="true">
+{# data-points feeds charttip.js's hover tooltip (period + value per point); the
+   chart is otherwise fully server-rendered and reads fine with JS off. #}
+<svg class="ds-chart ds-chart-{{ key }}" viewBox="0 0 {{ ch.w }} {{ ch.h }}" role="img" aria-hidden="true" data-points='{{ ch.points | tojson }}'>
   <defs>
     <linearGradient id="ds-grad-{{ key }}" x1="0" y1="0" x2="0" y2="1">
       <stop class="ds-grad-a" offset="0%"/>
@@ -81,6 +83,9 @@
   <svg class="opp-spark spark-{{ s.dir }}" viewBox="0 0 120 28" aria-hidden="true">
     {% if not s.single %}<polyline class="opp-spark-line" points="{{ s.points }}"/>{% endif %}
     <circle class="opp-spark-dot" cx="{{ s.dot.x }}" cy="{{ s.dot.y }}" r="2.6"/>
+    {# Transparent per-point hover targets (charttip.js shows the value on hover),
+       reusing the CI sparklines' .ci-spark-hit target + .ci-spark-tip tooltip. #}
+    {% for p in s.hits %}<circle class="ci-spark-hit" cx="{{ p.x }}" cy="{{ p.y }}" r="6" fill="#0b1220" fill-opacity="0" data-value="{{ p.label }}"/>{% endfor %}
   </svg>
   {% endif %}
   <span class="opp-bar-caption">{{ caption }}</span>
@@ -267,4 +272,7 @@
 {# CSP-safe auto-submit for the brand selector (see briefing.js). #}
 {% block scripts %}
 <script src="{{ static_url('js/briefing.js') }}" defer></script>
+{# Hover-value tooltips on the summary-card trend charts and opportunity sparklines
+   (self-wires .ds-chart[data-points] + .ci-spark-hit; pure enhancement). #}
+<script src="{{ static_url('js/charttip.js') }}" defer></script>
 {% endblock %}

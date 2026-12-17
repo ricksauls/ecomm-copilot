@@ -220,5 +220,8 @@
 {% endblock %}
 
 {% block scripts %}
+{# charttip.js (loaded first) exposes window.ChartTip.wireLineHover, which
+   competitive.js calls to add the hover-value tooltip to the multi-brand chart. #}
+<script src="{{ static_url('js/charttip.js') }}" defer></script>
 <script src="{{ static_url('js/competitive.js') }}" defer></script>
 {% endblock %}

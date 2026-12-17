@@ -537,7 +537,14 @@ OPPORTUNITIES_LIMIT = 5
 _SPARK_W, _SPARK_H, _SPARK_PAD = 120, 28, 4
 
 
-def _sparkline(values: list[float]) -> dict | None:
+def _spark_value_label(v: float) -> str:
+    """Render a sparkline value for a hover tooltip: an integer-valued reading
+    drops its ``.0`` (a lead count is "3", not "3.0"); anything else keeps one
+    decimal. Shared by :func:`_sparkline`'s per-point hover labels."""
+    return str(int(v)) if float(v).is_integer() else f"{v:.1f}"
+
+
+def _sparkline(values: list[float], dates: list[str] | None = None) -> dict | None:
     """Build an inline-SVG sparkline spec from a numeric series (oldest→newest).
 
     Auto-scales to the series' own min/max so the *shape* of the trend is visible
@@ -547,11 +554,18 @@ def _sparkline(values: list[float]) -> dict | None:
     competitive Opportunity. Returns ``None`` for an empty series so the row can fall
     back to its caption alone; a single point renders as just the end dot (``single``).
 
+    ``dates`` (optional, aligned to ``values``) labels each point's hover tooltip as
+    "<period> · <value>"; without it the tooltip shows the value alone. ``hits`` in
+    the returned spec carries one transparent hover target per point (viewBox coords
+    + label) so charttip.js can show the same tooltip the CI sparklines use — a pure
+    enhancement over the server-rendered line/dot.
+
     Coordinates are in the :data:`_SPARK_W` × :data:`_SPARK_H` viewBox.
     """
     if not values:
         return None
     n = len(values)
+    dates = dates or []
     lo, hi = min(values), max(values)
     span = (hi - lo) or 1  # avoid /0 on a flat series; it draws down the mid-line
     inner_w, inner_h = _SPARK_W - 2 * _SPARK_PAD, _SPARK_H - 2 * _SPARK_PAD
@@ -566,11 +580,19 @@ def _sparkline(values: list[float]) -> dict | None:
     pts = [xy(i, v) for i, v in enumerate(values)]
     last = pts[-1]
     delta = values[-1] - values[0]
+
+    def hit_label(i: int) -> str:
+        val = _spark_value_label(values[i])
+        return f"{dates[i]} · {val}" if i < len(dates) and dates[i] else val
+
+    hits = [{"x": x, "y": y, "label": hit_label(i)}
+            for i, (x, y) in enumerate(pts)]
     return {
         "points": " ".join(f"{x},{y}" for x, y in pts),
         "dot": {"x": last[0], "y": last[1]},
         "single": n == 1,
         "dir": "up" if delta > 0 else "down" if delta < 0 else "flat",
+        "hits": hits,
     }
 
 
@@ -648,6 +670,20 @@ def _card_chart(values: list[float], dates: list[str], kind: str) -> dict | None
         anchor = "start" if i == 0 else "end" if i == n - 1 else "middle"
         x_labels.append({"x": pts[i][0], "text": dates[i], "anchor": anchor})
 
+    # Per-point hover data for charttip.js: each plotted point's viewBox coords plus
+    # its period label and formatted metric value, so the dashboard card chart shows
+    # the same tooltip the Performance trends do. "rank" reads as "#N" (no unit);
+    # share carries a trailing "%". The chart itself is server-rendered — this only
+    # enriches hover and is inert with JS off.
+    unit = "%" if kind == "share" else ""
+    points = [
+        {"x": x, "y": y,
+         "date": dates[i] if i < len(dates) else "",
+         "value": f"#{round(values[i])}" if kind == "rank"
+                  else f"{round(values[i], 1)}{unit}"}
+        for i, (x, y) in enumerate(pts)
+    ]
+
     return {
         "w": _CARD_W, "h": _CARD_H,
         "x0": plot_x0, "x1": plot_x1,
@@ -656,7 +692,8 @@ def _card_chart(values: list[float], dates: list[str], kind: str) -> dict | None
         "baseline": baseline,
         "y_ticks": y_ticks,
         "x_labels": x_labels,
-        "unit": "%" if kind == "share" else "",
+        "unit": unit,
+        "points": points,
     }
 
 
@@ -746,7 +783,7 @@ def _opportunities(db, uid, gid, period, mine_brands, has_data) -> list[dict]:
                 "detail": (f"A competitor leads the page-1 shelf on {lost} of {measured} "
                            f"tracked keyword{_s(measured)}. Close the gap to take the top slot."),
                 "caption": f"{lead['lead_count']}/{measured} led",
-                "spark": _sparkline(lead["trend"]),
+                "spark": _sparkline(lead["trend"], lead["trend_dates"]),
                 "cta_label": "See the gaps →",
                 "cta_url": url_for("pages.ci_view", group_id=gid, period=period),
             })
