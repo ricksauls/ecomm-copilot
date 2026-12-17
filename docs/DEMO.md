@@ -37,22 +37,26 @@ cd /home/deploy/apps/ecomm-copilot-demo && venv/bin/python -m app.seed_demo --em
 
 ## 1. How the demo works
 
-Eight managed items live under the demo account, split into two kinds that do very
+Twenty managed items live under the demo account, split into two kinds that do very
 different jobs. The split is the whole design: one set carries the data-rich
 Insights/Reporting story, the other is for showing live portfolio management.
 
-### Showcase items (4) — the frozen story
+### Showcase items (16) — the frozen story
 
-One per brand — **Tabasco, Ritz, Listerine, Hawaiian Tropic** — each flagged
+A lineup per brand — **Tabasco, Ritz, Listerine, Hawaiian Tropic** — each brand
+carries a **hero item plus three extra SKUs** (16 in all), every one flagged
 `tracked = 1` **and** `demo = 1`. They show as "Tracking on" and appear across the
 Dashboard, Performance, Competitive, and Reports with ~180 days of seeded history.
+The hero sets the brand's headline narrative (below); the extra SKUs mix those same
+roles so the Portfolio list and per-brand screens read as a realistic
+multi-product catalog — which is what fills the marketing screenshots.
 
 The `demo = 1` flag is what makes them safe to rely on: every tracking sweep skips
 `demo = 1` items, so they are **never scraped**. Their numbers are the seeded story
 and never change — which is exactly why the demo looks identical every time you
 present it, and why it costs zero Oxylabs requests.
 
-Each item tells a deliberate narrative:
+Each brand's hero tells a deliberate narrative:
 
 | Brand | Role in the story |
 |---|---|

@@ -24,6 +24,14 @@ from app import (
 from app.db import get_db
 from app.users import create_local_user
 
+# Derived from the seeder's own data so these stay correct as the demo lineup grows:
+# every brand contributes its hero item plus its extra SKUs; each brand is one CI group.
+EXPECTED_SHOWCASE = len(seed_demo.SHOWCASE_BRANDS) + sum(
+    len(b.get("extra_items", ())) for b in seed_demo.SHOWCASE_BRANDS
+)
+EXPECTED_SANDBOX = len(seed_demo.SANDBOX_ITEMS)
+EXPECTED_GROUPS = len(seed_demo.SHOWCASE_BRANDS)
+
 
 def _insert(db_conn, uid, item_id, *, tracked, demo, brand="Tabasco", keyword="hot sauce"):
     """Insert a tracked/untracked item with one keyword; return its pk."""
@@ -107,18 +115,18 @@ def test_seed_builds_expected_story(app):
         counts = seed_demo.seed(conn, uid, days=30)
         conn.commit()
 
-        assert counts["showcase"] == 4
-        assert counts["sandbox"] == 4
-        assert counts["groups"] == 4
+        assert counts["showcase"] == EXPECTED_SHOWCASE
+        assert counts["sandbox"] == EXPECTED_SANDBOX
+        assert counts["groups"] == EXPECTED_GROUPS
         assert counts["readings"] > 0 and counts["scores"] > 0
 
         # Showcase: tracked + demo-flagged; sandbox: neither.
         assert conn.execute(
             "SELECT COUNT(*) c FROM portfolio_items WHERE user_id = ? AND demo = 1 AND tracked = 1",
-            (uid,)).fetchone()["c"] == 4
+            (uid,)).fetchone()["c"] == EXPECTED_SHOWCASE
         assert conn.execute(
             "SELECT COUNT(*) c FROM portfolio_items WHERE user_id = ? AND demo = 0 AND tracked = 0",
-            (uid,)).fetchone()["c"] == 4
+            (uid,)).fetchone()["c"] == EXPECTED_SANDBOX
 
         # Readiness scores carry the demo batch marker and are 'scored'.
         assert conn.execute(
@@ -136,11 +144,11 @@ def test_seed_builds_expected_story(app):
         # The seeded items must NOT be swept (demo=1), and sandbox is untracked.
         assert item_rank.enqueue_rank_jobs(conn) == 0
 
-        # Insights sees the 4 showcase items (tracked=1) with readings in-window.
+        # Insights sees every showcase item (tracked=1) with readings in-window.
         end = date.today().isoformat()
         start = (date.today() - timedelta(days=30)).isoformat()
         rows = portfolio_perf.tracked_items_with_readings(conn, uid, start, end)
-        assert len([r for r in rows if r["n"] > 0]) == 4
+        assert len([r for r in rows if r["n"] > 0]) == EXPECTED_SHOWCASE
 
         # Seeded readings carry the organic/paid split (so the Organic/Paid block shows
         # without any backfill).
@@ -210,7 +218,7 @@ def test_seed_reset_is_idempotent_and_spares_real_items(app):
         # Exactly one set of demo content remains (no duplication).
         assert conn.execute(
             "SELECT COUNT(*) c FROM portfolio_items WHERE user_id = ? AND demo = 1",
-            (uid,)).fetchone()["c"] == 4
+            (uid,)).fetchone()["c"] == EXPECTED_SHOWCASE
         # The real item survived the reset.
         assert conn.execute(
             "SELECT COUNT(*) c FROM portfolio_items WHERE id = ?", (real_pk,)
