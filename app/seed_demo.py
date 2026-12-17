@@ -8,9 +8,12 @@ real scrapes.
 
 Two kinds of managed items are seeded under the demo user:
 
-  • SHOWCASE items (``demo = 1``, ``tracked = 1``) — one per brand, each with a
-    scripted narrative: a winner climbing the shelf, a steady leader, one losing
-    ground, and one with a discovery opportunity (a keyword stuck off page 1).
+  • SHOWCASE items (``demo = 1``, ``tracked = 1``) — a small lineup per brand: a
+    hero plus a few extra SKUs. The hero carries the brand's headline narrative —
+    a winner climbing the shelf, a steady leader, one losing ground, one with a
+    discovery opportunity (a keyword stuck off page 1) — and the extra SKUs mix
+    those same roles so the Portfolio list and per-brand screens read as a
+    realistic multi-product catalog rather than a single row per brand.
     Daily rank + share-of-search readings, weekly commerce facts, and weekly
     readiness scores are backfilled across the window. The ``demo`` flag keeps the
     tracking sweeps from ever scraping them (see app.item_rank / app.tracking /
@@ -107,6 +110,32 @@ SHOWCASE_BRANDS = (
         # site where there's no live scrape.
         "brand_image": "tabasco.jpg",
         "facts": {"price": 3.98, "rating": 4.8, "reviews0": 5200, "images": 6, "video": True},
+        # Extra SKUs join this brand's lineup (own role/keywords/history), each also a
+        # product under the brand's CI group. Roles are mixed for on-screen variety.
+        "extra_items": (
+            {
+                "url": "https://www.walmart.com/ip/10294600",
+                "title": "Tabasco Original Red Pepper Sauce, 5 fl oz",
+                "keywords": ["tabasco", "tabasco sauce", "hot sauce", "pepper sauce", ""],
+                "role": "leader",
+                "facts": {"price": 5.98, "rating": 4.8, "reviews0": 3100, "images": 6, "video": True},
+            },
+            {
+                "url": "https://www.walmart.com/ip/10294601",
+                "title": "Tabasco Chipotle Pepper Sauce, 5 fl oz",
+                "keywords": ["tabasco chipotle", "chipotle sauce", "smoky hot sauce", "hot sauce", ""],
+                "role": "opportunity",
+                "opportunity_keyword": "smoky hot sauce",
+                "facts": {"price": 5.48, "rating": 4.7, "reviews0": 1400, "images": 5, "video": False},
+            },
+            {
+                "url": "https://www.walmart.com/ip/10294602",
+                "title": "Tabasco Green Jalapeño Pepper Sauce, 5 fl oz",
+                "keywords": ["tabasco green", "green hot sauce", "jalapeno sauce", "mild hot sauce", ""],
+                "role": "winner",
+                "facts": {"price": 5.48, "rating": 4.6, "reviews0": 1900, "images": 5, "video": False},
+            },
+        ),
     },
     {
         "brand": "Ritz",
@@ -119,6 +148,30 @@ SHOWCASE_BRANDS = (
         "competitors": ["Cheez-It", "Club", "Townhouse"],
         "ads": False,
         "facts": {"price": 4.48, "rating": 4.7, "reviews0": 8800, "images": 5, "video": False},
+        "extra_items": (
+            {
+                "url": "https://www.walmart.com/ip/690812500",
+                "title": "Ritz Original Crackers, Family Size 20.5 oz",
+                "keywords": ["ritz", "ritz crackers", "family size crackers", "crackers", ""],
+                "role": "leader",
+                "facts": {"price": 6.98, "rating": 4.8, "reviews0": 4200, "images": 5, "video": False},
+            },
+            {
+                "url": "https://www.walmart.com/ip/690812501",
+                "title": "Ritz Whole Wheat Crackers, 12.9 oz",
+                "keywords": ["ritz whole wheat", "whole wheat crackers", "wheat crackers", "crackers", ""],
+                "role": "winner",
+                "facts": {"price": 4.98, "rating": 4.5, "reviews0": 1600, "images": 4, "video": False},
+            },
+            {
+                "url": "https://www.walmart.com/ip/690812502",
+                "title": "Ritz Cheese Sandwich Crackers, 8 Count",
+                "keywords": ["ritz sandwich", "cheese crackers", "snack packs", "crackers", ""],
+                "role": "opportunity",
+                "opportunity_keyword": "cheese crackers",
+                "facts": {"price": 3.98, "rating": 4.6, "reviews0": 2400, "images": 5, "video": False},
+            },
+        ),
     },
     {
         "brand": "Listerine",
@@ -131,6 +184,29 @@ SHOWCASE_BRANDS = (
         "competitors": ["Scope", "Crest", "ACT"],
         "ads": True,
         "facts": {"price": 5.97, "rating": 4.6, "reviews0": 6400, "images": 4, "video": False},
+        "extra_items": (
+            {
+                "url": "https://www.walmart.com/ip/10294100",
+                "title": "Listerine Cool Mint Antiseptic Mouthwash, 1.5 L",
+                "keywords": ["listerine", "listerine cool mint", "mouthwash", "antiseptic mouthwash", ""],
+                "role": "losing",
+                "facts": {"price": 7.97, "rating": 4.6, "reviews0": 3800, "images": 4, "video": False},
+            },
+            {
+                "url": "https://www.walmart.com/ip/10294101",
+                "title": "Listerine Zero Alcohol Mouthwash, 1 L",
+                "keywords": ["listerine zero", "alcohol free mouthwash", "zero alcohol mouthwash", "mouthwash", ""],
+                "role": "winner",
+                "facts": {"price": 5.97, "rating": 4.7, "reviews0": 2900, "images": 5, "video": True},
+            },
+            {
+                "url": "https://www.walmart.com/ip/10294102",
+                "title": "Listerine Ultraclean Antiseptic Mouthwash, 1 L",
+                "keywords": ["listerine ultraclean", "tartar control mouthwash", "mouthwash", "antiseptic mouthwash", ""],
+                "role": "leader",
+                "facts": {"price": 6.47, "rating": 4.6, "reviews0": 2100, "images": 4, "video": False},
+            },
+        ),
     },
     {
         "brand": "Hawaiian Tropic",
@@ -145,6 +221,30 @@ SHOWCASE_BRANDS = (
         "competitors": ["Banana Boat", "Coppertone", "Neutrogena"],
         "ads": False,
         "facts": {"price": 8.97, "rating": 4.5, "reviews0": 2100, "images": 5, "video": False},
+        "extra_items": (
+            {
+                "url": "https://www.walmart.com/ip/15610950",
+                "title": "Hawaiian Tropic Sheer Touch Sunscreen Lotion SPF 50, 8 oz",
+                "keywords": ["hawaiian tropic", "spf 50 sunscreen", "sunscreen", "reef safe sunscreen", ""],
+                "role": "opportunity",
+                "opportunity_keyword": "reef safe sunscreen",
+                "facts": {"price": 9.97, "rating": 4.5, "reviews0": 1300, "images": 5, "video": False},
+            },
+            {
+                "url": "https://www.walmart.com/ip/15610951",
+                "title": "Hawaiian Tropic Island Sport Sunscreen Lotion SPF 30, 8 oz",
+                "keywords": ["hawaiian tropic", "sport sunscreen", "sweat resistant sunscreen", "sunscreen", ""],
+                "role": "winner",
+                "facts": {"price": 8.97, "rating": 4.6, "reviews0": 1700, "images": 5, "video": False},
+            },
+            {
+                "url": "https://www.walmart.com/ip/15610952",
+                "title": "Hawaiian Tropic After Sun Aloe Gel Lotion, 16 oz",
+                "keywords": ["hawaiian tropic", "after sun lotion", "aloe lotion", "sunburn relief", ""],
+                "role": "leader",
+                "facts": {"price": 7.47, "rating": 4.7, "reviews0": 2600, "images": 4, "video": False},
+            },
+        ),
     },
 )
 
@@ -559,14 +659,25 @@ def _seed_facts_and_scores(conn: sqlite3.Connection, user_id: int, item_pk: int,
     return len(fact_rows), len(score_rows)
 
 
+def _add_ci_product(conn: sqlite3.Connection, group_id: int, brand_id: int,
+                    name: str, item_id: str | None, url: str) -> None:
+    """Attach one product to a CI group's brand, so the group lists it as a tracked SKU."""
+    conn.execute(
+        "INSERT INTO ci_products (group_id, brand_id, name, walmart_item_id, walmart_url, active) "
+        "VALUES (?, ?, ?, ?, ?, 1)",
+        (group_id, brand_id, name, item_id, url),
+    )
+
+
 def _seed_ci_group(conn: sqlite3.Connection, user_id: int, spec: dict,
                    item_id: str | None, weekly: list[date],
-                   rng: random.Random) -> int:
+                   rng: random.Random) -> tuple[int, int]:
     """Create a Competitive Tracking group + brands/products/keywords + weekly history.
 
     monitoring_enabled = 0 so the scheduled CI sweep skips this group (its runs are
     seeded, not scraped), while the competitive screens still read its history.
-    Returns the new group id.
+    Returns (group id, mine brand id) — the caller attaches each extra SKU to the
+    mine brand so the group shows the brand's full product lineup.
     """
     gcur = conn.execute(
         "INSERT INTO ci_groups (user_id, name, description, mode, monitoring_enabled, active) "
@@ -582,12 +693,9 @@ def _seed_ci_group(conn: sqlite3.Connection, user_id: int, spec: dict,
         (group_id, spec["brand"]),
     )
     brand_ids[spec["brand"]] = int(mine_cur.lastrowid)
-    # The showcase item is the mine brand's tracked product.
-    conn.execute(
-        "INSERT INTO ci_products (group_id, brand_id, name, walmart_item_id, walmart_url, active) "
-        "VALUES (?, ?, ?, ?, ?, 1)",
-        (group_id, brand_ids[spec["brand"]], spec["title"], item_id, spec["url"]),
-    )
+    # The hero showcase item is the mine brand's first tracked product; extra SKUs are
+    # attached by the caller (see seed()).
+    _add_ci_product(conn, group_id, brand_ids[spec["brand"]], spec["title"], item_id, spec["url"])
     for comp in spec["competitors"]:
         ccur = conn.execute(
             "INSERT INTO ci_brands (group_id, name, type, tracked) VALUES (?, ?, 'competitor', 1)",
@@ -618,7 +726,7 @@ def _seed_ci_group(conn: sqlite3.Connection, user_id: int, spec: dict,
                      mine_item_id=item_id, f=f,
                      ads=spec["ads"] and i >= ads_start, rng=rng)
     logger.info("Seeded CI group '%s' (id=%s) with %d weekly run(s)", spec["group"], group_id, n)
-    return group_id
+    return group_id, brand_ids[spec["brand"]]
 
 
 def _seed_ci_run(conn: sqlite3.Connection, group_id: int, run_id: int, iso: str,
@@ -726,12 +834,30 @@ def seed(conn: sqlite3.Connection, user_id: int, days: int) -> dict:
         nf, ns = _seed_facts_and_scores(conn, user_id, item_pk, item_id, spec, weekly, rng)
         counts["facts"] += nf
         counts["scores"] += ns
-        gid = _seed_ci_group(conn, user_id, spec, item_id, weekly, rng)
+        gid, mine_brand_id = _seed_ci_group(conn, user_id, spec, item_id, weekly, rng)
         if hero_group_id is None:
             hero_group_id = gid
         counts["showcase"] += 1
         counts["groups"] += 1
         logger.info("Seeded showcase '%s' (%s): item_pk=%s", spec["brand"], spec["role"], item_pk)
+
+        # Each brand's extra SKUs are fully seeded tracked items (own role, keywords, and
+        # backfilled history) that also join the brand's CI group as additional products,
+        # so one brand reads as a realistic multi-product lineup end to end.
+        for extra in spec.get("extra_items", ()):
+            item = dict(extra, brand=spec["brand"])
+            eid = pdp.item_number_from_url(item["url"])
+            epk = _insert_item(conn, user_id, item, demo=True, tracked=True)
+            ekw_ids = _insert_keywords(conn, user_id, epk, item["keywords"])
+            counts["readings"] += _seed_rank_history(
+                conn, user_id, epk, eid, item, ekw_ids, daily, rng)
+            enf, ens = _seed_facts_and_scores(conn, user_id, epk, eid, item, weekly, rng)
+            counts["facts"] += enf
+            counts["scores"] += ens
+            _add_ci_product(conn, gid, mine_brand_id, item["title"], eid, item["url"])
+            counts["showcase"] += 1
+            logger.info("Seeded extra SKU '%s' (%s) for %s: item_pk=%s",
+                        item["title"], item["role"], spec["brand"], epk)
 
     for spec in SANDBOX_ITEMS:
         item_pk = _insert_item(conn, user_id, spec, demo=False, tracked=False)
