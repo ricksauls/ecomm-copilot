@@ -239,6 +239,63 @@ def latest_facts(conn: sqlite3.Connection, user_id: int,
     ).fetchone()
 
 
+def ratings_score(conn: sqlite3.Connection, user_id: int, brands: list[str],
+                  as_of: str | None = None) -> dict:
+    """Reviews & Ratings for a set of brands — the report's second Conversion driver.
+
+    Averages each tracked product's *latest* captured star rating (one reading per
+    product, newest ``captured_at`` wins) and sums their review counts, over the
+    brand's managed portfolio items. Scoping to ``brands`` (the CI group's own brand
+    names, matched case/space-insensitively) ties this to the same brand context as
+    Content Readiness; an empty ``brands`` list short-circuits to an empty result.
+
+    ``as_of`` (an ISO datetime) computes the figure as it stood at a past moment —
+    the latest reading *on or before* that date — which is how the report derives the
+    period-over-period delta and the Avg Star Rating trend without a separate history
+    table (the daily/weekly facts snapshots are the history).
+
+    Returns ``{avg, rated_count, review_total}`` — ``avg`` the mean star rating to one
+    decimal (``None`` when no rated product qualifies), ``rated_count`` the number of
+    products averaged, and ``review_total`` the summed review counts (0 when unknown).
+    """
+    wanted = [b.strip().lower() for b in brands if b and b.strip()]
+    if not wanted:
+        return {"avg": None, "rated_count": 0, "review_total": 0}
+
+    placeholders = ",".join("?" for _ in wanted)
+    params: list = [user_id, *wanted]
+    as_of_clause = ""
+    if as_of:
+        as_of_clause = " AND f.captured_at <= ?"
+        params.append(as_of)
+
+    # One row per tracked product: its most recent rated snapshot (newest
+    # captured_at, id as the tiebreak). Joined to portfolio_items for the brand
+    # scope. Only snapshots that actually carried a rating count.
+    rows = conn.execute(
+        "SELECT rating, review_count FROM ("
+        "  SELECT f.rating AS rating, f.review_count AS review_count,"
+        "         ROW_NUMBER() OVER (PARTITION BY f.portfolio_item_id"
+        "           ORDER BY f.captured_at DESC, f.id DESC) AS rn"
+        "  FROM portfolio_item_facts f"
+        "  JOIN portfolio_items p ON p.id = f.portfolio_item_id"
+        "  WHERE f.user_id = ? AND f.rating IS NOT NULL"
+        "    AND LOWER(TRIM(p.brand)) IN (" + placeholders + ")" + as_of_clause +
+        ") WHERE rn = 1",
+        params,
+    ).fetchall()
+
+    if not rows:
+        return {"avg": None, "rated_count": 0, "review_total": 0}
+
+    ratings = [r["rating"] for r in rows]
+    review_total = sum(r["review_count"] or 0 for r in rows)
+    avg = round(sum(ratings) / len(ratings), 1)
+    logger.debug("Ratings user_id=%s brands=%s as_of=%s → avg=%s n=%d reviews=%d",
+                 user_id, wanted, as_of, avg, len(ratings), review_total)
+    return {"avg": avg, "rated_count": len(ratings), "review_total": review_total}
+
+
 def _as_int_bool(value) -> int | None:
     """Normalize a tri-state boolean fact to 1/0/NULL for storage."""
     if value is None:

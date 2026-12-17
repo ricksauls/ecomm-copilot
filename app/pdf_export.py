@@ -13,7 +13,15 @@ import os
 from datetime import UTC, datetime
 from xml.sax.saxutils import escape
 
-from reportlab.graphics.shapes import Circle, Drawing, PolyLine, Rect, String
+from reportlab.graphics.shapes import (
+    Circle,
+    Drawing,
+    Line,
+    Polygon,
+    PolyLine,
+    Rect,
+    String,
+)
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.pagesizes import letter
@@ -567,6 +575,125 @@ def _sos_chart(sos_rows: list[dict]) -> Drawing | Spacer:
                            fillColor=_MUTED, textAnchor="middle"))
         x += bar_w + gap
     return drawing
+
+
+# Trend-chart palette — kept in step with the on-screen charts (performance.js /
+# dashboard.css): a blue line over a soft blue area, a dashed amber secondary line
+# for a dual-axis overlay, and soft slate grid/axis ink.
+_TREND_BLUE = colors.HexColor("#356dff")
+_TREND_FILL = colors.HexColor("#dce7ff")
+_TREND_AMBER = colors.HexColor("#f4b400")
+_TREND_RED = colors.HexColor("#ef4444")
+_TREND_GRID = colors.HexColor("#e2e8f0")
+_TREND_AXIS = colors.HexColor("#94a3b8")
+
+
+def _usable_points(values: list) -> int:
+    """How many non-None readings a series has (a chart needs at least two)."""
+    return sum(1 for v in values or [] if v is not None)
+
+
+def trend_line_chart(values: list, dates: list, *, width: float = 468,
+                     height: float = 150, invert: bool = False, unit: str = "",
+                     color=None, fill=None,
+                     right_values: list | None = None, right_dates: list | None = None,
+                     right_invert: bool = False, right_unit: str = "",
+                     right_color=None, right_decimals: int = 0) -> Drawing | Spacer:
+    """A filled line chart mirroring the on-screen trend charts, drawn with reportlab
+    shapes (no chart library — renders synchronously in the worker).
+
+    ``values``/``dates`` are the primary series (oldest→newest); it draws as a soft
+    blue area + line with a dot per point and left-axis ticks. ``invert=True`` flips
+    the y-axis for rank (a lower position is better, so it sits higher), and the tick
+    labels still read the real values (best at the top). ``unit`` ("%", "/100", "")
+    suffixes the y labels. An optional second series (``right_values``) overlays as a
+    dashed amber line on its own right-hand axis — used for the Summary slide's
+    Share-vs-Rank chart. Returns an empty :class:`Spacer` when there's too little
+    history to draw a line (fewer than two points), so the caller's slide still lays
+    out around the KPI alone.
+    """
+    if _usable_points(values) < 2:
+        return Spacer(1, 0)
+    color = color or _TREND_BLUE
+    fill = fill or _TREND_FILL
+    right_color = right_color or _TREND_AMBER
+    n = len(values)
+    has_right = _usable_points(right_values) >= 2
+    pad_l, pad_r = 30.0, (30.0 if has_right else 10.0)
+    pad_t, pad_b = 10.0, 18.0
+    plot_w = width - pad_l - pad_r
+    plot_h = height - pad_t - pad_b
+    base = pad_b  # reportlab's y grows upward, so the plot floor is the bottom pad
+
+    def x(i: int) -> float:
+        return pad_l + (i / (n - 1)) * plot_w if n > 1 else pad_l
+
+    def scale(series: list, inv: bool):
+        """A value→y mapper for one series, padding the domain 12% so the line never
+        touches the frame; ``inv`` flips it so a smaller value sits higher (rank)."""
+        pts = [v for v in series if v is not None]
+        lo, hi = min(pts), max(pts)
+        span = (hi - lo) or 1
+        lo -= span * 0.12
+        hi += span * 0.12
+
+        def y(v: float) -> float:
+            t = (v - lo) / (hi - lo)
+            return base + (1 - t if inv else t) * plot_h
+
+        return lo, hi, y
+
+    d = Drawing(width, height)
+    d.hAlign = "CENTER"
+
+    # Gridlines + left-axis ticks for the primary series (5 evenly spaced values).
+    lo, hi, y = scale(values, invert)
+    for i in range(5):
+        tv = lo + (hi - lo) * i / 4
+        gy = y(tv)
+        d.add(Line(pad_l, gy, pad_l + plot_w, gy, strokeColor=_TREND_GRID,
+                   strokeWidth=0.5, strokeDashArray=[1, 2]))
+        d.add(String(pad_l - 4, gy - 3, f"{tv:.0f}{unit}", fontName="Helvetica",
+                     fontSize=6.5, fillColor=_TREND_AXIS, textAnchor="end"))
+
+    # Area fill under the primary line, then the line and a dot per point.
+    pts = [(x(i), y(v)) for i, v in enumerate(values) if v is not None]
+    area = [pts[0][0], base]
+    for px, py in pts:
+        area += [px, py]
+    area += [pts[-1][0], base]
+    d.add(Polygon(area, fillColor=fill, strokeColor=None))
+    d.add(PolyLine([c for p in pts for c in p], strokeColor=color, strokeWidth=1.6))
+    for px, py in pts:
+        d.add(Circle(px, py, 1.8, fillColor=color,
+                     strokeColor=colors.white, strokeWidth=0.6))
+
+    # X-axis labels, thinned to ~6 so period labels don't collide; first/last anchor
+    # inward so an end label never clips at the frame.
+    step = max(1, -(-n // 6))  # ceil(n / 6)
+    for i, dt in enumerate(dates or []):
+        if i % step and i != n - 1:
+            continue
+        anchor = "start" if i == 0 else "end" if i == n - 1 else "middle"
+        d.add(String(x(i), 4, str(dt), fontName="Helvetica", fontSize=6,
+                     fillColor=_TREND_AXIS, textAnchor=anchor))
+
+    # Optional secondary series on the right axis (dashed amber), e.g. Avg Rank
+    # overlaid on Share for the Summary slide.
+    if has_right:
+        rlo, rhi, ry = scale(right_values, right_invert)
+        rpts = [(x(i), ry(v)) for i, v in enumerate(right_values) if v is not None]
+        d.add(PolyLine([c for p in rpts for c in p], strokeColor=right_color,
+                       strokeWidth=1.4, strokeDashArray=[3, 2]))
+        for px, py in rpts:
+            d.add(Circle(px, py, 1.6, fillColor=right_color, strokeColor=None))
+        for i in range(5):
+            tv = rlo + (rhi - rlo) * i / 4
+            d.add(String(pad_l + plot_w + 4, ry(tv) - 3,
+                         f"{tv:.{right_decimals}f}{right_unit}",
+                         fontName="Helvetica", fontSize=6.5, fillColor=_TREND_AXIS,
+                         textAnchor="start"))
+    return d
 
 
 def _truncate(text: str, limit: int) -> str:

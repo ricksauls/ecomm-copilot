@@ -19,9 +19,18 @@ calls it the same way the on-demand route does.
 """
 
 import logging
+import os
 from datetime import UTC, datetime
 
-from app import ci_analysis, ci_config, ci_images, jobs
+from app import (
+    ci_analysis,
+    ci_config,
+    ci_images,
+    item_keywords,
+    jobs,
+    portfolio_perf,
+    tracking,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +83,77 @@ def _mine_rows(rows: list[dict]) -> list[dict]:
     return [r for r in rows if r.get("type") == "mine"]
 
 
+def _avg_trend(mine_rows: list[dict]) -> dict:
+    """Collapse the mine rows' per-period ``trend``/``trend_dates`` into one averaged
+    line on a shared period axis, so the summary/rank charts plot a single "my
+    portfolio" series (mirroring the headline KPI's mine-average). A period a brand
+    didn't measure is simply absent from its row's trend, so it's averaged over
+    whatever brands did have a reading. Returns ``{dates, values}`` oldest→newest."""
+    agg: dict[str, list[float]] = {}
+    order: list[str] = []
+    for r in mine_rows:
+        for d, v in zip(r.get("trend_dates", []), r.get("trend", []), strict=False):
+            if v is None:
+                continue
+            if d not in agg:
+                agg[d] = []
+                order.append(d)
+            agg[d].append(v)
+    return {"dates": order,
+            "values": [round(sum(agg[d]) / len(agg[d]), 1) for d in order]}
+
+
+def _tracked_rank_detail(conn, user_id, mine_brands, period) -> dict:
+    """Per-item avg search rank + the tracked-keyword union for the Search Rank
+    slide's Tracked Products / Tracked Keywords tables (the per-item tracking view),
+    over the same window the rank trend spans (the last TREND_PERIODS periods).
+
+    Products are best-rank-first with unranked items (no reading in the window) last;
+    keywords are the de-duplicated union across those items, sorted alphabetically so
+    the list is stable regardless of item order. This is sourced from per-item tracking
+    (``portfolio_rank_readings`` / ``portfolio_keywords``), so individual SKU ranks give
+    product-level detail under the slide's brand-level headline rather than summing to
+    it exactly."""
+    start = ci_analysis.period_bounds(period, ci_analysis.TREND_PERIODS - 1)[0]
+    end = ci_analysis.period_bounds(period, 0)[1]
+    items = portfolio_perf.tracked_items_with_readings(
+        conn, user_id, f"{start} 00:00:00", f"{end} 23:59:59", brands=mine_brands)
+    products = [{"name": it["name"], "item_id": it["item_id"], "avg_rank": it["avg_rank"]}
+                for it in items]
+    # Best (lowest) rank first; unranked items sink to the bottom of the table.
+    products.sort(key=lambda p: (p["avg_rank"] is None, p["avg_rank"] or 0.0))
+
+    kw_map = item_keywords.list_keywords_by_item(conn, user_id, [it["id"] for it in items])
+    seen, keywords = set(), []
+    for it in items:
+        for row in kw_map.get(it["id"], []):
+            k = (row["keyword"] or "").strip()
+            if k and k.lower() not in seen:
+                seen.add(k.lower())
+                keywords.append(k)
+    keywords.sort(key=str.lower)
+    return {"tracked_products": products, "tracked_keywords": keywords}
+
+
+def _period_metric_trend(conn, user_id, brands, period, score_fn) -> dict:
+    """A conversion-metric trend over the last :data:`ci_analysis.TREND_PERIODS`
+    periods, one point per period at its closing state (``score_fn`` evaluated with
+    ``as_of`` = the period end). Independent of CI scrape data — the period axis is
+    just date math — so the Conversion Drivers charts populate even without a
+    completed CI period, skipping periods where the metric had no reading yet.
+    ``score_fn(conn, user_id, brands, as_of=...)`` returns a dict with an ``avg``.
+    Oldest→newest."""
+    values, dates = [], []
+    for i in range(ci_analysis.TREND_PERIODS - 1, -1, -1):
+        end = ci_analysis.period_bounds(period, i)[1]
+        stats = score_fn(conn, user_id, brands, as_of=f"{end} 23:59:59")
+        if stats["avg"] is None:
+            continue
+        values.append(stats["avg"])
+        dates.append(ci_analysis.period_label(period, i))
+    return {"dates": dates, "values": values}
+
+
 def _product_views(products) -> list[dict]:
     """Tracked-product rows for the report, mine-first, with the cached image path.
 
@@ -96,6 +176,18 @@ def _product_views(products) -> list[dict]:
     return views
 
 
+def _brand_image(products) -> str | None:
+    """The first mine-brand product's cached image, for the brand-placement slide's
+    left panel. ``_product_views`` sorts mine-first, so the first product carrying a
+    cached file is the brand's own; returns None when nothing is cached (the slide
+    falls back to a lettered placeholder)."""
+    for p in products:
+        path = p.get("image_path")
+        if path and os.path.exists(path):
+            return path
+    return None
+
+
 def _summary_cards(conn, user_id, group_id, period, mine_brands, has_data) -> dict:
     """The three headline KPIs, mirroring the dashboard's performance briefing.
 
@@ -106,37 +198,49 @@ def _summary_cards(conn, user_id, group_id, period, mine_brands, has_data) -> di
     shows a dash. Kept in lockstep with ``pages._performance_briefing`` — same
     source functions, same mine-average rule.
     """
+    # Each card carries a ``trend`` ({dates, values, unit}) for the slide's line
+    # chart — the series behind the headline number, over the last TREND_PERIODS
+    # periods (empty = no history yet, so the renderer shows the number alone).
+
     # ── Search Rank: average page-1 position of my tracked SKUs (lower is better).
     rank_card = {"value": None, "delta": _delta(None), "caption": "Across keywords",
-                 "available": False}
+                 "available": False, "trend": {"dates": [], "values": [], "unit": "rank"}}
     if has_data:
         ranks = _mine_rows(ci_analysis.monitoring_avg_rank(conn, group_id, period))
+        rank_card["trend"] = {**_avg_trend(ranks), "unit": "rank"}
         scored = [r for r in ranks if r["avg_position"] is not None]
         if scored:
             avg_pos = round(sum(r["avg_position"] for r in scored) / len(scored), 1)
             deltas = [r["delta"] for r in scored if r["delta"] is not None]
             rank_delta = round(sum(deltas) / len(deltas), 1) if deltas else None
-            rank_card = {
+            rank_card.update({
                 "value": f"{avg_pos:g}",
                 # monitoring_avg_rank frames delta as prior-minus-current, so a
                 # positive delta already means "moved up" — not lower-is-better here.
                 "delta": _delta(rank_delta, unit="spots"),
                 "caption": "Avg page-1 rank across keywords", "available": True,
-            }
+            })
 
     # ── Shelf Share: my tracked SKUs' page-1 slots ÷ the whole page-1 shelf.
     share_card = {"value": None, "delta": _delta(None), "caption": "Share of page 1",
-                  "available": False}
+                  "available": False, "trend": {"dates": [], "values": [], "unit": "share"}}
     if has_data:
         shelf = ci_analysis.monitoring_tracked_shelf_share(conn, group_id, period)
         share_card = {
             "value": f"{shelf['share']}%", "delta": _delta(shelf["delta"]),
             "caption": "Total share of page 1", "available": True,
+            # The KPI's own period series — its last point is this card's number.
+            "trend": {"dates": shelf["trend_dates"], "values": shelf["trend"],
+                      "unit": "share"},
         }
 
     # ── Content Readiness: average latest overall score of the brand's products.
+    # Trend is CI-independent (date-math axis), so it populates even without a
+    # completed CI period.
+    read_trend = {**_period_metric_trend(conn, user_id, mine_brands, period,
+                                         jobs.readiness_score), "unit": "score"}
     read_card = {"value": None, "delta": _delta(None), "caption": "Across portfolio",
-                 "available": False}
+                 "available": False, "trend": read_trend}
     cur = jobs.readiness_score(conn, user_id, mine_brands)
     if cur["avg"] is not None:
         r_delta = None
@@ -146,15 +250,40 @@ def _summary_cards(conn, user_id, group_id, period, mine_brands, has_data) -> di
                                          as_of=f"{prior_end} 23:59:59")
             if prior["avg"] is not None:
                 r_delta = cur["avg"] - prior["avg"]
-        read_card = {
+        read_card.update({
             "value": f"{cur['avg']}", "delta": _delta(r_delta),
             "caption": f"{cur['scored_count']} product"
                        f"{'' if cur['scored_count'] == 1 else 's'} scored",
             "available": True,
-        }
+        })
+
+    # ── Reviews & Ratings: average latest star rating across the brand's tracked
+    # products, from the daily/weekly commerce-facts snapshots. Like readiness it's
+    # CI-independent; the tile reads a dash until a product has a captured rating.
+    rate_trend = {**_period_metric_trend(conn, user_id, mine_brands, period,
+                                         tracking.ratings_score), "unit": "rating"}
+    rate_card = {"value": None, "delta": _delta(None), "caption": "No ratings yet",
+                 "available": False, "trend": rate_trend}
+    rc = tracking.ratings_score(conn, user_id, mine_brands)
+    if rc["avg"] is not None:
+        rate_delta = None
+        if has_data:
+            prior_end = ci_analysis.period_bounds(period, 1)[1]
+            prior_r = tracking.ratings_score(conn, user_id, mine_brands,
+                                             as_of=f"{prior_end} 23:59:59")
+            if prior_r["avg"] is not None:
+                rate_delta = round(rc["avg"] - prior_r["avg"], 1)
+        rate_card.update({
+            "value": f"{rc['avg']:g}", "delta": _delta(rate_delta, unit="stars"),
+            "caption": f"{rc['review_total']:,} review"
+                       f"{'' if rc['review_total'] == 1 else 's'} · "
+                       f"{rc['rated_count']} product"
+                       f"{'' if rc['rated_count'] == 1 else 's'}",
+            "available": True,
+        })
 
     return {"avg_rank": rank_card, "shelf_share": share_card,
-            "content_readiness": read_card,
+            "content_readiness": read_card, "reviews_ratings": rate_card,
             "readiness_detail": cur}  # scored_count / needs_attention_count for highlights
 
 
@@ -448,6 +577,8 @@ def assemble_business_report(conn, user_id: int, group, period: str) -> dict:
         "mix": _mix(sos_rows),
         "no_rank_keywords": _no_rank_keywords(share_rows),
         "competitor_led_keywords": _competitor_led_keywords(share_rows),
+        # Per-item Tracked Products + Tracked Keywords for the Search Rank slide.
+        **_tracked_rank_detail(conn, user_id, mine_brands, period),
     }
 
     # ── Content Readiness (independent of CI period data). ─────────────────────
@@ -474,15 +605,23 @@ def assemble_business_report(conn, user_id: int, group, period: str) -> dict:
     # Drop the internal detail blob before returning (highlights has consumed it).
     cards.pop("readiness_detail", None)
 
+    # The deck's human identity is the user's own brand(s), not the CI group's
+    # category name (a group like "Sunscreen" tracks the brand "Hawaiian Tropic").
+    # ``brand_label`` stays the group/category name for internal/log use; the cover,
+    # closing slide and document title read ``brand_name``. Falls back to the group
+    # name when a group has no own brand yet, so the identity is never blank.
+    brand_name = " / ".join(mine_brands) if mine_brands else group["name"]
+
     return {
         "meta": {
-            "brand_label": group["name"],
+            "brand_label": group["name"], "brand_name": brand_name,
             "period": period, "period_label": period_label, "prior_label": prior_label,
             "generated_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
             "generated_date": datetime.now(UTC).strftime("%Y-%m-%d"),
             "has_data": has_data,
             "my_brands": mine_brands, "competitor_brands": competitor_brands,
             "keywords": keywords, "products": products, "product_count": len(products),
+            "brand_image": _brand_image(products),
         },
         "cards": cards,
         "highlights": highlights,
