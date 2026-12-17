@@ -420,6 +420,9 @@ def _result_dim_detail(dims: list[dict]) -> dict:
             "score": d.get("score") if available else None,
             "available": available,
             "recommendations": list(d.get("recommendations") or []),
+            # The scorer's human-readable notes; the report's per-item table mines
+            # these for a cheap sub-metric (bullet/word count) where one is stated.
+            "findings": list(d.get("findings") or []),
         }
     return detail
 

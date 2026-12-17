@@ -475,6 +475,8 @@ def test_readiness_items_detail_lists_dimensions_worst_first(app):
         assert items[1]["dims"]["imagery"]["score"] == 88 or items[1]["dims"]["title"]["score"] == 88
         assert items[0]["dims"]["imagery"]["recommendations"] == []
         assert items[0]["dims"]["description"]["available"] is False
+        # dims also surface the scorer's findings (the report mines them for sub-metrics).
+        assert "findings" in items[0]["dims"]["imagery"]
         assert jobs.readiness_items_detail(db, uid, []) == []
 
 

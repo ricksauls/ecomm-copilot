@@ -18,7 +18,7 @@ import logging
 from pptx import Presentation
 from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
-from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
+from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION, XL_LEGEND_POSITION
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml.ns import qn
@@ -60,6 +60,12 @@ _IMPACT = {"High": RED, "Medium": AMBER, "Low": SLATE}
 
 
 # ── Low-level slide helpers ──────────────────────────────────────────────────
+
+# Content Scores by Item table: Item + Overall, then the four primary dimensions
+# (labels match app.jobs.PRIMARY_DIMENSION_ORDER). Fractions sum to 1.
+_SCORE_COLS = ("Item", "Overall", "Title", "Key Features", "Description", "Imagery")
+_SCORE_FRACS = (0.33, 0.13, 0.135, 0.135, 0.135, 0.135)
+
 
 def _slide(prs):
     """A fresh blank slide (layout 6 is the blank layout in the default template)."""
@@ -138,6 +144,30 @@ def _text(slide, x, y, w, h, text, size, color, *, bold=False, align=PP_ALIGN.LE
     return box
 
 
+def _multi_text(slide, x, y, w, h, paragraphs, *, align=PP_ALIGN.CENTER,
+                anchor=MSO_ANCHOR.MIDDLE):
+    """A text box with one or more paragraphs, each a list of ``(text, size, color,
+    bold)`` runs. Used for the Content Scores cells — a score line plus a sub-metric
+    line, or a score + letter-grade pair on one line — which a single ``_text`` run
+    can't express."""
+    box = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
+    tf = box.text_frame
+    tf.word_wrap = False
+    tf.vertical_anchor = anchor
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+    for pi, runs in enumerate(paragraphs):
+        p = tf.paragraphs[0] if pi == 0 else tf.add_paragraph()
+        p.alignment = align
+        for text, size, color, bold in runs:
+            run = p.add_run()
+            run.text = text
+            run.font.size = Pt(size)
+            run.font.bold = bold
+            run.font.name = FONT
+            run.font.color.rgb = color
+    return box
+
+
 def _set_tracking(run, pts):
     """Apply letter-spacing (tracking) to a run — python-pptx has no API for it,
     so set the ``spc`` attribute on the run's ``<a:rPr>`` directly (EMU-ish: the
@@ -208,6 +238,8 @@ def _agenda_slide(prs, has_data):
         rows.append(("02", "Product Discovery", "Search ranking and share of digital shelf"))
     rows.append((f"{len(rows) + 1:02d}", "Content Readiness",
                  "Primary content quality, scored per product"))
+    rows.append((f"{len(rows) + 1:02d}", "Ratings & Reviews",
+                 "Star ratings and review volume by product"))
     rows.append((f"{len(rows) + 1:02d}", "Action Plan",
                  "Prioritized recommendations and next steps"))
     # Row type ~20% larger than the headline agenda default (the slide heading is
@@ -802,12 +834,13 @@ def _section_header(slide, x, y, w, text):
 
 
 def _grade_pill(slide, right, cy, text, color):
-    """A filled stadium status badge (white text), right edge at ``right`` and
-    vertically centered on ``cy`` — the on-screen grade chip. Width is estimated
-    from the character count since python-pptx can't measure rendered text."""
+    """A filled stadium status badge (centered white text), right edge at ``right``
+    and vertically centered on ``cy`` — the on-screen grade chip. Width is estimated
+    from the character count (python-pptx can't measure rendered text), with enough
+    slack that the longest grade, "Needs Attention", clears the stadium caps."""
     h = 0.3
     # Padding clears the stadium caps (radius h/2); width grows with the label.
-    w = 0.34 + len(text) * 0.078
+    w = 0.42 + len(text) * 0.086
     x = right - w
     _round_rect(slide, x, cy - h / 2, w, h, fill=color, radius=0.5)
     _text(slide, x, cy - h / 2, w, h, text, 9, WHITE, bold=True,
@@ -862,13 +895,141 @@ def _readiness_slide(prs, data):
 
 
 def _item_scores_slide(prs, data):
+    """Per-item Content Scores table (shapes, not a native table, so each cell can
+    carry a score + a sub-metric line): name, Overall score + letter grade, then each
+    primary dimension color-coded with a cheap sub-metric beneath where available."""
     s = _slide(prs)
     _fill_bg(s, WHITE)
     y = _heading(s, "Content Scores by Item")
-    rows = [[it["title"] or it["item_id"], f"{it['score']}", it["grade"]["label"]]
-            for it in data["readiness"]["items"]]
-    _table(s, MARGIN, y, PAGE_W - 2 * MARGIN, ["Item", "Score", "Grade"], rows,
-           [0.64, 0.16, 0.20], max_rows=12)
+    rows = data["readiness"]["items"]
+    usable = PAGE_W - 2 * MARGIN
+    header_h, row_h, max_rows = 0.42, 0.62, 7
+    shown = rows[:max_rows]
+    widths = [usable * f for f in _SCORE_FRACS]
+    xs, acc = [], MARGIN
+    for wd in widths:
+        xs.append(acc)
+        acc += wd
+    total_h = header_h + row_h * max(len(shown), 1)
+
+    # Card + header band (the card's subtle rounding sits under the square band).
+    _round_rect(s, MARGIN, y, usable, total_h, fill=WHITE, line=BORDER, radius=0.03)
+    _rect(s, MARGIN, y, usable, header_h, fill=CARD_BG)
+    for i, (label, xx, wd) in enumerate(zip(_SCORE_COLS, xs, widths)):
+        _text(s, xx + (0.14 if i == 0 else 0), y, wd - (0.14 if i == 0 else 0),
+              header_h, label, 9, SLATE, bold=True,
+              align=PP_ALIGN.LEFT if i == 0 else PP_ALIGN.CENTER,
+              anchor=MSO_ANCHOR.MIDDLE)
+
+    if not shown:
+        _text(s, MARGIN + 0.14, y + header_h + 0.1, usable, 0.3,
+              "No products scored yet.", 11, SLATE)
+        return
+
+    for idx, row in enumerate(shown):
+        ry = y + header_h + idx * row_h
+        if idx:
+            _rect(s, MARGIN + 0.08, ry, usable - 0.16, 0.008, fill=DIVIDER)
+        # Item name (left, char-estimate ellipsis since python-pptx can't measure).
+        name = row["title"] or row["item_id"]
+        max_chars = int((widths[0] - 0.3) / 0.082)
+        if len(name) > max_chars:
+            name = name[:max_chars - 1] + "…"
+        _text(s, xs[0] + 0.14, ry, widths[0] - 0.2, row_h, name, 11, INK, bold=True,
+              anchor=MSO_ANCHOR.MIDDLE)
+        # Overall score + letter grade on one line.
+        tone = _TONE.get(row["letter"]["tone"], COOL)
+        _multi_text(s, xs[1], ry, widths[1], row_h,
+                    [[(f"{row['score']}", 16, tone, True),
+                      (" " + row["letter"]["label"], 10, SLATE, True)]])
+        # Dimension cells: score (tone) + optional sub-metric below.
+        for ci, cell in enumerate(row["cells"], start=2):
+            if cell["score"] is None:
+                _multi_text(s, xs[ci], ry, widths[ci], row_h, [[("—", 13, COOL, True)]])
+                continue
+            dtone = _TONE.get(cell["tone"], COOL)
+            paras = [[(f"{cell['score']}", 13, dtone, True)]]
+            if cell["sub"]:
+                paras.append([(cell["sub"], 8, COOL, False)])
+            _multi_text(s, xs[ci], ry, widths[ci], row_h, paras)
+
+
+def _reviews_column_chart(s, x, y, w, h, items):
+    """A native (editable) clustered-column chart of each product's review count, each
+    bar colored by that product's star-rating tone, with value labels atop the bars.
+    Categories are blank (the By Item table, in the same order, names the products).
+    Draws an empty-state note when nothing is rated."""
+    vals = [it.get("review_count") or 0 for it in items]
+    if not items or max(vals, default=0) == 0:
+        _text(s, x, y + h / 2 - 0.15, w, 0.3, "No review data captured yet.", 11, COOL)
+        return
+    cd = CategoryChartData()
+    cd.categories = [""] * len(items)
+    cd.add_series("Reviews", tuple(vals))
+    gf = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(x), Inches(y),
+                            Inches(w), Inches(h), cd)
+    chart = gf.chart
+    chart.has_title = False
+    chart.has_legend = False
+    plot = chart.plots[0]
+    plot.gap_width = 60
+    ser = plot.series[0]
+    for i, it in enumerate(items):
+        pt = ser.points[i]
+        pt.format.fill.solid()
+        pt.format.fill.fore_color.rgb = _TONE.get(it.get("tone"), COOL)
+    plot.has_data_labels = True
+    dl = plot.data_labels
+    dl.number_format = "#,##0"
+    dl.number_format_is_linked = False
+    dl.position = XL_LABEL_POSITION.OUTSIDE_END
+    dl.font.size = Pt(8)
+    dl.font.bold = True
+    dl.font.color.rgb = SLATE
+    va = chart.value_axis
+    va.has_major_gridlines = True
+    va.tick_labels.font.size = Pt(9)
+    va.tick_labels.font.color.rgb = SLATE
+    ca = chart.category_axis
+    ca.tick_labels.font.size = Pt(9)
+    ca.tick_labels.font.color.rgb = SLATE
+
+
+def _ratings_slide(prs, data):
+    """Ratings & Reviews Health — Avg Star Rating + Total Reviews KPI cards, a native
+    reviews-by-item column chart (left) and a per-item rating/review table (right).
+    Degrades to a dashes / empty state when no product carries a rating yet."""
+    s = _slide(prs)
+    _fill_bg(s, WHITE)
+    y = _heading(s, "Ratings & Reviews Health")
+    r = data["ratings"]
+    usable = PAGE_W - 2 * MARGIN
+    gap, card_h = 0.3, 1.5
+    card_w = (usable - gap) / 2
+    top = y + 0.05
+    _kpi_card(s, MARGIN, top, card_w, card_h, "Avg Star Rating", r["avg_card"])
+    _kpi_card(s, MARGIN + card_w + gap, top, card_w, card_h, "Total Reviews", r["reviews_card"])
+
+    label_y = top + card_h + 0.28
+    content_top = label_y + 0.32
+    content_bottom = PAGE_H - MARGIN
+    chart_w = usable * 0.52
+    table_x = MARGIN + chart_w + 0.35
+    table_w = PAGE_W - MARGIN - table_x
+
+    _label(s, MARGIN, label_y, "Reviews by Item")
+    _reviews_column_chart(s, MARGIN, content_top, chart_w, content_bottom - content_top,
+                          r["items"])
+
+    _label(s, table_x, label_y, "By Item")
+    header = ["Item", "Rating", "Reviews"]
+    rows = [[(it["title"] or it["item_id"], INK, True),
+             (f"{it['rating']:g}" if it["rating"] is not None else "—", SLATE, False),
+             (f"{it['review_count']:,}" if it["review_count"] is not None else "—",
+              SLATE, False)]
+            for it in r["items"]]
+    _table(s, table_x, content_top, table_w, header, rows, [0.56, 0.22, 0.22],
+           max_rows=7, row_h=0.4, right_cols=(1, 2))
 
 
 def _fixes_slide(prs, data):
@@ -877,10 +1038,13 @@ def _fixes_slide(prs, data):
     y = _heading(s, "Listing Readiness Priority Fixes")
     fixes = data["priority_fixes"]
     if fixes:
-        rows = [[f["item"], f["issue"], f["impact"], f["action"]] for f in fixes]
+        # Impact cell is color-coded High=red, Medium=amber, Low=muted; the rest ink.
+        rows = [[f["item"], f["issue"],
+                 (f["impact"], _IMPACT.get(f["impact"], SLATE), True), f["action"]]
+                for f in fixes]
         _table(s, MARGIN, y, PAGE_W - 2 * MARGIN,
                ["Item", "Issue", "Impact", "Action required"], rows,
-               [0.24, 0.28, 0.12, 0.36], max_rows=12)
+               [0.23, 0.29, 0.10, 0.38], max_rows=13)
     else:
         _text(s, MARGIN, y + 0.3, PAGE_W - 2 * MARGIN, 0.4,
               "No content gaps flagged — all scored products meet target.", 12, SLATE)
@@ -905,12 +1069,24 @@ def _recs_slide(prs, data):
 
 
 def _close_slide(prs, meta):
+    """Closing slide — a bookend of the cover (same Midnight field, DISCOTECH label,
+    accent tick and brand/period footer), signing off with "That's a wrap." rather than
+    an "Any questions?" prompt."""
     s = _slide(prs)
     _fill_bg(s, MIDNIGHT)
-    _text(s, MARGIN, PAGE_H / 2 - 0.5, 11, 0.9, "Questions?", 44, WHITE, bold=True)
-    _text(s, MARGIN, PAGE_H / 2 + 0.4, 11, 0.4,
-          f"{meta['brand_name']} · {meta.get('period_label') or 'Current'} · DISCOtech",
-          13, COOL)
+    _rect(s, MARGIN, MARGIN, 0.75, 0.055, fill=ACCENT)
+    _text(s, MARGIN, MARGIN + 0.12, 6, 0.4, "DISCOTECH", 15, PALE, bold=True, spacing=2.0)
+    _text(s, MARGIN, PAGE_H / 2 - 0.9, 11, 1.0, "That's a wrap.", 46, WHITE, bold=True)
+    _text(s, MARGIN, PAGE_H / 2 + 0.1, 11, 0.5, "Search & content readiness, covered.",
+          20, COOL)
+    # Same brand + period footer block as the cover, so the deck opens and closes alike.
+    _rect(s, MARGIN, PAGE_H - MARGIN - 0.9, 0.4, 0.03, fill=ACCENT)
+    line = meta["brand_name"]
+    if meta.get("period_label"):
+        line += f"  ·  {meta['period_label']}"
+    _text(s, MARGIN, PAGE_H - MARGIN - 0.75, 11, 0.4, line, 16, WHITE, bold=True)
+    _text(s, MARGIN, PAGE_H - MARGIN - 0.38, 11, 0.3, f"Generated {meta['generated_at']}",
+          10, SLATE)
 
 
 def build_business_report_pptx(data: dict) -> bytes:
@@ -951,6 +1127,10 @@ def build_business_report_pptx(data: dict) -> bytes:
     _readiness_slide(prs, data)
     _item_scores_slide(prs, data)
     _fixes_slide(prs, data)
+    sec += 1
+    _section_slide(prs, f"{sec:02d}", "Ratings & Reviews",
+                   "Star ratings and review volume by product")
+    _ratings_slide(prs, data)
     sec += 1
     _section_slide(prs, f"{sec:02d}", "Action Plan",
                    "Prioritized recommendations and next steps")
