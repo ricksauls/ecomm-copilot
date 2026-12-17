@@ -211,6 +211,11 @@ def tracked_items_with_readings(conn: sqlite3.Connection, user_id: int,
             "share": _pct(r["item_slots"], r["total_slots"]),
             "organic_share": organic_share,
             "paid_share": paid_share,
+            # Raw window slot counts, for callers that need placement counts or a
+            # higher-precision share than the integer-percent ``share`` above.
+            "item_slots": r["item_slots"] or 0,
+            "total_slots": r["total_slots"] or 0,
+            "sponsored_slots": r["item_sponsored_slots"] or 0,
             "n": r["n"],
         })
     return out

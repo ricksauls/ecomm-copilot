@@ -19,6 +19,7 @@ from pptx import Presentation
 from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
 from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
+from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml.ns import qn
 from pptx.util import Inches, Pt
@@ -383,30 +384,18 @@ def _cell_text(cell, text, size, color, *, bold=False, align=PP_ALIGN.LEFT):
     run.font.color.rgb = color
 
 
-def _trend_band(s, data, card_key, title, y, *, reverse_y, number_format):
-    """A full-width trend chart below the heading on the rank / shelf slides; returns
-    the y the rest of the slide flows from (unchanged when history is too thin)."""
-    trend = data["cards"][card_key]["trend"]
-    if len(trend["values"]) < 2:
-        return y
-    _label(s, MARGIN, y, title, color=ACCENT, size=9, w=PAGE_W - 2 * MARGIN)
-    chart_y = y + 0.22
-    _line_chart(s, MARGIN, chart_y, PAGE_W - 2 * MARGIN, 2.0, trend["dates"],
-                title, trend["values"], ACCENT, reverse_y=reverse_y,
-                number_format=number_format)
-    return chart_y + 2.0 + 0.2
-
-
-def _rank_slide(prs, data):
-    """Search Rank — mirrors the on-screen Performance view: an Average Search Rank
-    KPI card + inverted trend chart across the top, then Tracked Products (per-SKU
-    avg rank, color-coded) and Tracked Keywords tables below. Tables stay native and
-    editable in PowerPoint."""
+def _rank_like_slide(prs, data, *, heading, sub, kpi_label, card_key, trend_title,
+                     reverse_y):
+    """Shared Performance-style slide: a headline KPI card + trend chart across the
+    top, then the brand's Tracked Products (per-SKU avg rank, color-coded) and Tracked
+    Keywords tables below (native, editable in PowerPoint). Parameterized so Search
+    Rank and Share of Digital Shelf render from one layout, differing only in the
+    headline card and trend series (rank reverses the axis — lower is better)."""
     s = _slide(prs)
     _fill_bg(s, WHITE)
-    y = _heading(s, "Search Rank", "Average page-1 position across tracked keywords")
+    y = _heading(s, heading, sub)
     disc = data["discovery"]
-    card = data["cards"]["avg_rank"]
+    card = data["cards"][card_key]
     usable = PAGE_W - 2 * MARGIN
     top = y
     row1_h = 2.15
@@ -416,7 +405,7 @@ def _rank_slide(prs, data):
 
     # ── KPI card (top-left) — the headline, matching the Summary slide's figure.
     _rect(s, MARGIN, top, kpi_w, row1_h, fill=CARD_BG, line=BORDER)
-    _text(s, MARGIN + 0.25, top + 0.24, kpi_w - 0.5, 0.35, "Average Search Rank", 13, SLATE)
+    _text(s, MARGIN + 0.25, top + 0.24, kpi_w - 0.5, 0.35, kpi_label, 13, SLATE)
     val = card["value"] if card["available"] else "—"
     _text(s, MARGIN + 0.22, top + 0.66, kpi_w - 0.44, 1.0, val, 44,
           INK if card["available"] else COOL, bold=True)
@@ -428,11 +417,11 @@ def _rank_slide(prs, data):
     # ── Trend chart (top-right).
     tx = MARGIN + kpi_w + gap
     _rect(s, tx, top, trend_w, row1_h, fill=CARD_BG, line=BORDER)
-    _text(s, tx + 0.25, top + 0.2, trend_w - 0.5, 0.35, "Search Rank Trend", 13, INK, bold=True)
+    _text(s, tx + 0.25, top + 0.2, trend_w - 0.5, 0.35, trend_title, 13, INK, bold=True)
     tr = card["trend"]
     if len(tr["values"]) >= 2:
         _line_chart(s, tx + 0.2, top + 0.64, trend_w - 0.4, row1_h - 0.82, tr["dates"],
-                    "Search Rank Trend", tr["values"], ACCENT, reverse_y=True)
+                    trend_title, tr["values"], ACCENT, reverse_y=reverse_y)
 
     # ── Tracked Products + Tracked Keywords (bottom row).
     row2_top = top + row1_h + 0.3
@@ -470,6 +459,15 @@ def _rank_slide(prs, data):
     _text(s, kx + 0.25, row2_top + 0.18, tbl_w - 0.5, 0.35, "Tracked Keywords", 13, INK, bold=True)
     _table(s, kx + 0.2, body_top, tbl_w - 0.4, ["#", "Keyword"], kw_rows,
            [0.1, 0.9], max_rows=14, row_h=row_h)
+
+
+def _rank_slide(prs, data):
+    """Search Rank — Average Search Rank KPI + inverted trend over the tracked
+    products/keywords tables (the on-screen Performance view)."""
+    _rank_like_slide(prs, data, heading="Search Rank",
+                     sub="Average page-1 position across tracked keywords",
+                     kpi_label="Average Search Rank", card_key="avg_rank",
+                     trend_title="Search Rank Trend", reverse_y=True)
 
 
 def _brand_rank_slide(prs, data):
@@ -536,40 +534,168 @@ def _brand_rank_slide(prs, data):
                   anchor=MSO_ANCHOR.MIDDLE)
 
 
-def _shelf_slide(prs, data):
+def _oval(slide, x, y, w, h, fill):
+    """A filled, borderless ellipse (the gold average-rank badge). Inches."""
+    shp = slide.shapes.add_shape(MSO_SHAPE.OVAL, Inches(x), Inches(y), Inches(w), Inches(h))
+    shp.shadow.inherit = False
+    shp.fill.solid()
+    shp.fill.fore_color.rgb = fill
+    shp.line.fill.background()
+    return shp
+
+
+def _item_grid(s, x, top, w, h, product):
+    """One tracked product's header (thumbnail + title) over its 48-slot placement
+    grid, with the product's average rank marked. Native shapes keep the slide fully
+    editable in PowerPoint. Mirrors ``report_pdf._item_grid``."""
+    img_side = 0.6
+    img_path = product.get("image_path")
+    placed = False
+    if img_path:
+        try:  # a corrupt/unsupported cache file must not sink the whole deck
+            s.shapes.add_picture(img_path, Inches(x), Inches(top), height=Inches(img_side))
+            placed = True
+        except Exception:  # degrade to the lettered placeholder on any image error
+            logger.warning("Item image failed to render: %s", img_path, exc_info=True)
+    if not placed:
+        _rect(s, x, top, img_side, img_side, fill=CARD_BG, line=BORDER)
+        letter = (product.get("name") or "?").strip()[:1].upper()
+        _text(s, x, top, img_side, img_side, letter, 22, ACCENT, bold=True,
+              align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
+    _text(s, x + img_side + 0.15, top, w - img_side - 0.15, img_side,
+          product.get("name") or "—", 13, INK, bold=True, anchor=MSO_ANCHOR.MIDDLE)
+
+    # ── 48-slot grid below the header (4 columns × 12 rows). ──
+    grid_top = top + img_side + 0.22
+    grid_h = h - img_side - 0.22
+    cols, rows, cgap = 4, 12, 0.07
+    cw = (w - (cols - 1) * cgap) / cols
+    ch = (grid_h - (rows - 1) * cgap) / rows
+    pos = product.get("slot")
+    badge = f"{product['avg_rank']:g}" if product.get("avg_rank") is not None else ""
+    for p in range(1, 49):
+        col, row = (p - 1) % cols, (p - 1) // cols
+        cx = x + col * (cw + cgap)
+        cy = grid_top + row * (ch + cgap)
+        if p == pos:
+            _rect(s, cx, cy, cw, ch, fill=ACCENT, line=ACCENT)
+            # A centered gold badge carrying the item's own average rank.
+            d = min(cw, ch) * 0.66
+            _oval(s, cx + (cw - d) / 2, cy + (ch - d) / 2, d, d, GOLD)
+            _text(s, cx, cy, cw, ch, badge, 9, INK, bold=True,
+                  align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
+        else:
+            _rect(s, cx, cy, cw, ch, fill=CARD_BG, line=BORDER)
+            _text(s, cx, cy, cw, ch, str(p), 10, SLATE, align=PP_ALIGN.CENTER,
+                  anchor=MSO_ANCHOR.MIDDLE)
+
+
+def _item_placement_slide(prs, products):
+    """Average Search Rank — up to two tracked products side by side, each a 48-slot
+    placement grid marking that product's average rank (the per-SKU placement view).
+    Uses the standard content-slide heading (the brand slide keeps its larger title)."""
     s = _slide(prs)
     _fill_bg(s, WHITE)
-    y = _heading(s, "Share of Digital Shelf", "Your page-1 slots vs. the whole shelf")
-    # Share of Page 1 Trend across the window.
-    y = _trend_band(s, data, "shelf_share", "Share of Page 1 Trend", y,
-                    reverse_y=False, number_format='0"%"')
-    disc = data["discovery"]
+    content_top = _heading(s, "Average Search Rank By Product",
+                           sub="Average page-1 position across tracked keywords")
     usable = PAGE_W - 2 * MARGIN
-    left_w = usable * 0.52
-    rows = [[r["brand_name"], f"{r['organic_share']}%", f"{r['sponsored_share']}%",
-             f"{r['total_share']}%"] for r in disc["sos_rows"]]
-    _table(s, MARGIN, y, left_w, ["Brand", "Organic", "Sponsored", "Total"], rows,
-           [0.4, 0.2, 0.2, 0.2], max_rows=6)
-    # Native stacked-column chart of organic + sponsored share per brand.
-    sos = disc["sos_rows"]
-    if sos:
-        col_h = min(3.0, PAGE_H - y - MARGIN)
-        cd = CategoryChartData()
-        cd.categories = [r["brand_name"] for r in sos]
-        cd.add_series("Organic", tuple(r["organic_share"] for r in sos))
-        cd.add_series("Sponsored", tuple(r["sponsored_share"] for r in sos))
-        cx = MARGIN + left_w + 0.3
-        gf = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_STACKED, Inches(cx), Inches(y),
-                                Inches(usable - left_w - 0.3), Inches(col_h), cd)
-        chart = gf.chart
-        chart.has_title = False
-        chart.has_legend = True
-        chart.legend.position = XL_LEGEND_POSITION.BOTTOM
-        chart.legend.include_in_layout = False
-        chart.plots[0].series[0].format.fill.solid()
-        chart.plots[0].series[0].format.fill.fore_color.rgb = INK
-        chart.plots[0].series[1].format.fill.solid()
-        chart.plots[0].series[1].format.fill.fore_color.rgb = COOL
+    col_gap = 0.5
+    col_w = (usable - col_gap) / 2
+    content_h = PAGE_H - MARGIN - content_top
+    for i, product in enumerate(products[:2]):
+        _item_grid(s, MARGIN + i * (col_w + col_gap), content_top, col_w, content_h, product)
+    if len(products) > 1:  # a thin rule separating the two product grids
+        dx = MARGIN + col_w + col_gap / 2
+        _rect(s, dx - 0.005, content_top, 0.01, content_h, fill=BORDER, line=BORDER)
+
+
+def _item_placement_pages(data):
+    """Ranked tracked products chunked two-per-slide for the placement grids; unranked
+    items (no slot to mark) are dropped. Mirrors ``report_pdf._item_placement_pages``."""
+    ranked = [p for p in data["discovery"].get("tracked_products", [])
+              if p.get("slot") is not None]
+    return [ranked[i:i + 2] for i in range(0, len(ranked), 2)]
+
+
+def _share_count_card(s, x, y, w, h, label, count, color, *, light_text):
+    """A labelled Organic/Paid card: a title, a filled count circle, and a
+    'placements' caption. ``light_text`` draws the count white (on the blue circle)
+    vs. ink (on the gold). Native shapes stay editable in PowerPoint."""
+    _rect(s, x, y, w, h, fill=CARD_BG, line=BORDER)
+    _text(s, x, y + 0.12, w, 0.25, label, 9, SLATE, bold=True, align=PP_ALIGN.CENTER)
+    d = min(h * 0.46, w * 0.5)
+    cx = x + (w - d) / 2
+    cy = y + 0.44
+    _oval(s, cx, cy, d, d, color)
+    _text(s, cx, cy, d, d, str(count), 16, WHITE if light_text else INK, bold=True,
+          align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
+    _text(s, x, y + h - 0.3, w, 0.25, "placements", 8, COOL, align=PP_ALIGN.CENTER)
+
+
+def _share_card_column(s, x, w, top, h, item):
+    """One tracked product's Share of Page 1 column: a thumbnail, a blue share card,
+    and Organic / Paid placement-count cards. Mirrors ``report_pdf._share_card_column``."""
+    thumb = min(w * 0.55, 1.0)
+    tx = x + (w - thumb) / 2
+    img_path = item.get("image_path")
+    placed = False
+    if img_path:
+        try:  # a corrupt/unsupported cache file must not sink the whole deck
+            s.shapes.add_picture(img_path, Inches(tx), Inches(top), height=Inches(thumb))
+            placed = True
+        except Exception:  # degrade to the lettered placeholder on any image error
+            logger.warning("Share item image failed to render: %s", img_path, exc_info=True)
+    if not placed:
+        _rect(s, tx, top, thumb, thumb, fill=CARD_BG, line=BORDER)
+        letter = (item.get("name") or "?").strip()[:1].upper()
+        _text(s, tx, top, thumb, thumb, letter, 24, ACCENT, bold=True,
+              align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
+
+    # ── Blue SHARE OF PAGE 1 card. ──
+    y = top + thumb + 0.18
+    share_h = 0.62
+    _rect(s, x, y, w, share_h, fill=ACCENT, line=ACCENT)
+    _text(s, x, y + 0.1, w, 0.22, "SHARE OF PAGE 1", 8, WHITE, bold=True, align=PP_ALIGN.CENTER)
+    share_txt = f"{item['share']:.2f}%" if item.get("share") is not None else "—"
+    _text(s, x, y + 0.3, w, 0.3, share_txt, 18, WHITE, bold=True, align=PP_ALIGN.CENTER)
+
+    # ── Organic + Paid placement-count cards fill the rest of the column. ──
+    y += share_h + 0.14
+    card_h = ((top + h) - y - 0.14) / 2
+    _share_count_card(s, x, y, w, card_h, "ORGANIC", item.get("organic", 0), ACCENT,
+                      light_text=True)
+    _share_count_card(s, x, y + card_h + 0.14, w, card_h, "PAID", item.get("paid", 0), GOLD,
+                      light_text=False)
+
+
+def _item_share_slide(prs, items):
+    """Share of Page 1 By Product — up to five tracked products side by side, each with
+    its total page-1 share and organic/paid placement counts."""
+    s = _slide(prs)
+    _fill_bg(s, WHITE)
+    top = _heading(s, "Share of Page 1 By Product",
+                   "Organic and paid page-1 placements per tracked product")
+    usable = PAGE_W - 2 * MARGIN
+    gap = 0.25
+    col_w = (usable - 4 * gap) / 5  # always size for five columns so widths align across slides
+    content_h = PAGE_H - MARGIN - top
+    for i, item in enumerate(items[:5]):
+        _share_card_column(s, MARGIN + i * (col_w + gap), col_w, top, content_h, item)
+
+
+def _item_share_pages(data):
+    """Tracked products chunked five-per-slide for the per-product share grid."""
+    items = data["discovery"].get("item_shares", [])
+    return [items[i:i + 5] for i in range(0, len(items), 5)]
+
+
+def _shelf_slide(prs, data):
+    """Share of Digital Shelf — Share of Page 1 KPI + trend over the same tracked
+    products/keywords tables as Search Rank (higher share is better, not inverted)."""
+    _rank_like_slide(prs, data, heading="Share of Digital Shelf",
+                     sub="Your share of page-1 placements across tracked keywords",
+                     kpi_label="Share of Page 1", card_key="shelf_share",
+                     trend_title="Share of Page 1 Trend", reverse_y=False)
 
 
 def _mix_slide(prs, data):
@@ -592,16 +718,39 @@ def _mix_slide(prs, data):
         _text(s, x + 0.22, y + ch - 0.42, cw - 0.4, 0.3, f"{share}% share of page 1",
               10, ACCENT, bold=True)
 
+    # ── Stacked Organic/Paid Share-of-Page-1 trend below the cards. ──
+    trend = mix.get("trend", {})
+    if trend.get("dates"):
+        cy = y + ch + 0.3
+        cd = CategoryChartData()
+        cd.categories = trend["dates"]
+        cd.add_series("Organic SOV %", tuple(trend["organic"]))
+        cd.add_series("Paid SOV %", tuple(trend["paid"]))
+        gf = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_STACKED, Inches(MARGIN), Inches(cy),
+                                Inches(usable), Inches(PAGE_H - MARGIN - cy), cd)
+        chart = gf.chart
+        chart.has_title = False
+        chart.has_legend = True
+        chart.legend.position = XL_LEGEND_POSITION.TOP
+        chart.legend.include_in_layout = False
+        chart.plots[0].series[0].format.fill.solid()
+        chart.plots[0].series[0].format.fill.fore_color.rgb = ACCENT  # organic (blue)
+        chart.plots[0].series[1].format.fill.solid()
+        chart.plots[0].series[1].format.fill.fore_color.rgb = GOLD    # paid (gold)
+
 
 def _callout(slide, x, y, w, tone, headline, body):
-    """An insight callout (accent bar + headline + body). Returns height used (in)."""
+    """An insight card: a light panel with a colored left accent bar, a bold tinted
+    headline and body. Height is estimated from the body length (python-pptx can't
+    measure wrapped text). Returns the card height in inches."""
     color = _TONE.get(tone, ACCENT)
-    # Headline + body ~20% above the old 11.5/10pt (heading unchanged); the bar and
-    # the returned row height grow in step to keep each callout's breathing room.
-    _rect(slide, x, y, 0.05, 1.05, fill=color)
-    _text(slide, x + 0.18, y, w - 0.3, 0.3, headline, 14, color, bold=True)
-    _text(slide, x + 0.18, y + 0.34, w - 0.3, 0.7, body, 12, INK)
-    return 1.25
+    lines = max(1, -(-len(body) // 105))  # ceil: ~105 chars per wrapped line at this width
+    h = 0.72 + lines * 0.26
+    _rect(slide, x, y, w, h, fill=CARD_BG, line=BORDER)
+    _rect(slide, x + 0.04, y + 0.06, 0.08, h - 0.12, fill=color, line=color)
+    _text(slide, x + 0.3, y + 0.16, w - 0.55, 0.35, headline, 15, color, bold=True)
+    _text(slide, x + 0.3, y + 0.56, w - 0.55, h - 0.68, body, 12, INK)
+    return h
 
 
 def _insights_slide(prs, data):
@@ -720,7 +869,13 @@ def build_business_report_pptx(data: dict) -> bytes:
                        "Search ranking and share of digital shelf")
         _rank_slide(prs, data)
         _brand_rank_slide(prs, data)
+        # Per-product placement slides (two ranked items each) follow the brand view.
+        for page in _item_placement_pages(data):
+            _item_placement_slide(prs, page)
         _shelf_slide(prs, data)
+        # Per-product Share of Page 1 slides (five tracked items each) follow the shelf.
+        for page in _item_share_pages(data):
+            _item_share_slide(prs, page)
         _mix_slide(prs, data)
         _insights_slide(prs, data)
         sec += 1
