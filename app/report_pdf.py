@@ -49,6 +49,7 @@ COOL = colors.HexColor("#94a3b8")       # labels, captions
 BORDER = colors.HexColor("#d7deea")
 DIVIDER = colors.HexColor("#eef2f8")
 CARD_BG = colors.HexColor("#f3f6fb")
+TRACK = colors.HexColor("#e2e8f0")      # score-bar track on light panels
 WHITE = colors.white
 GREEN = colors.HexColor("#16a34a")
 RED = colors.HexColor("#ff3b30")
@@ -977,47 +978,98 @@ def _insights_slide(c, data):
             break
 
 
-def _bar(c, x, y, w, value, color):
-    """A horizontal score bar (0-100) with a filled portion."""
-    track_h = 9
-    c.setFillColor(DIVIDER)
-    c.roundRect(x, y, w, track_h, 2, stroke=0, fill=1)
-    if value:
-        c.setFillColor(color)
-        c.roundRect(x, y, w * min(value, 100) / 100, track_h, 2, stroke=0, fill=1)
+def _section_header(c, text, y_top):
+    """An uppercase accent label with a hairline rule running to the right margin.
+
+    Mirrors the on-screen Content Scores section headers (e.g. "PRIMARY
+    CONTENT"): the tracked label sits at the left, a 1pt rule fills the rest of
+    the row. Returns the y where the first row below should begin.
+    """
+    size, spacing = 11, 1.2
+    upper = text.upper()
+    baseline = y_top - size
+    _tracked(c, upper, MARGIN, baseline, "Helvetica-Bold", size, ACCENT, spacing)
+    # ``stringWidth`` ignores the canvas char-spacing, so add it back per gap to
+    # start the rule just past the label.
+    label_w = c.stringWidth(upper, "Helvetica-Bold", size) + spacing * max(len(upper) - 1, 0)
+    rule_y = baseline + size * 0.32
+    c.setStrokeColor(BORDER)
+    c.setLineWidth(1)
+    c.line(MARGIN + label_w + 14, rule_y, PAGE_W - MARGIN, rule_y)
+    return baseline - 16
+
+
+def _grade_pill(c, right, cy, text, color):
+    """A filled stadium status badge (white text), right edge anchored at
+    ``right`` and vertically centered on ``cy`` — the on-screen grade chip."""
+    # Padding must clear the stadium's corner radius (h/2) or the end glyph sits
+    # in the curved cap; keep a few points of slack beyond it.
+    size, h = 8.5, 22
+    pad = h / 2 + 5
+    w = c.stringWidth(text, "Helvetica-Bold", size) + 2 * pad
+    x = right - w
+    c.setFillColor(color)
+    c.roundRect(x, cy - h / 2, w, h, h / 2, stroke=0, fill=1)
+    c.setFont("Helvetica-Bold", size)
+    c.setFillColor(WHITE)
+    c.drawString(x + pad, cy - size / 2 + 1, text)
 
 
 def _readiness_slide(c, data):
-    """Content Readiness Scorecard — per-dimension bars + overall."""
+    """Content Readiness Scorecard — a grouped section header over per-dimension
+    panels (left accent bracket, score bar, grade pill), mirroring the on-screen
+    Content Scores layout."""
     _bg(c, WHITE)
     r = data["readiness"]
     sub = (f"Overall {r['overall']}/100 across {r['scored_count']} product"
            f"{'' if r['scored_count'] == 1 else 's'}" if r["available"]
            else "No products scored yet")
     y = _heading(c, "Content Readiness Scorecard", sub=sub)
-    _label(c, "Primary Content", MARGIN, y - 4, color=COOL)
-    ry = y - 24
-    usable = PAGE_W - 2 * MARGIN
-    bar_x = MARGIN + 190
-    bar_w = usable - 190 - 150
-    for d in r["dimensions"]:
-        c.setFont("Helvetica-Bold", 11)
-        c.setFillColor(INK)
-        c.drawString(MARGIN, ry - 10, d["label"])
-        tone = d["grade"]["tone"]
-        _bar(c, bar_x, ry - 13, bar_w, d["avg"] or 0, _TONE_COLOR.get(tone, COOL))
-        c.setFont("Helvetica-Bold", 12)
-        c.setFillColor(INK if d["avg"] is not None else COOL)
-        c.drawString(bar_x + bar_w + 14, ry - 12, f"{d['avg']}" if d["avg"] is not None else "n/a")
-        # Grade pill.
-        c.setFont("Helvetica-Bold", 9)
-        c.setFillColor(_TONE_COLOR.get(tone, COOL))
-        c.drawString(bar_x + bar_w + 50, ry - 12, d["grade"]["label"])
-        ry -= 40
+
     if not r["dimensions"]:
         c.setFont("Helvetica", 11)
         c.setFillColor(SLATE)
-        c.drawString(MARGIN, ry - 10, "Score this brand's products to populate the scorecard.")
+        c.drawString(MARGIN, y - 16, "Score this brand's products to populate the scorecard.")
+        return
+
+    usable = PAGE_W - 2 * MARGIN
+    panel_right = MARGIN + usable - 18   # inner right edge pills anchor to
+    bar_x = MARGIN + 180
+    score_right = panel_right - 136      # right edge of the score column
+    bar_w = score_right - 48 - bar_x
+
+    top = _section_header(c, "Primary Content", y - 2)
+    panel_h, gap = 52, 12
+    for d in r["dimensions"]:
+        py = top - panel_h
+        cy = py + panel_h / 2
+        scored = d["avg"] is not None
+        tone_color = _TONE_COLOR.get(d["grade"]["tone"], COOL) if scored else COOL
+        # Panel background + border, with a left accent bracket in the grade tone.
+        c.setFillColor(CARD_BG)
+        c.setStrokeColor(BORDER)
+        c.setLineWidth(0.75)
+        c.roundRect(MARGIN, py, usable, panel_h, 8, stroke=1, fill=1)
+        c.setFillColor(tone_color)
+        c.roundRect(MARGIN + 7, py + 8, 4, panel_h - 16, 2, stroke=0, fill=1)
+        # Dimension label.
+        c.setFont("Helvetica-Bold", 13)
+        c.setFillColor(INK)
+        c.drawString(MARGIN + 28, cy - 5, d["label"])
+        # Score bar: pill-shaped track + tone-colored fill.
+        th = 10
+        by = cy - th / 2
+        c.setFillColor(TRACK)
+        c.roundRect(bar_x, by, bar_w, th, th / 2, stroke=0, fill=1)
+        if d["avg"]:
+            c.setFillColor(tone_color)
+            c.roundRect(bar_x, by, bar_w * min(d["avg"], 100) / 100, th, th / 2, stroke=0, fill=1)
+        # Score number + grade pill.
+        c.setFont("Helvetica-Bold", 20)
+        c.setFillColor(tone_color)
+        c.drawRightString(score_right, cy - 7, f"{d['avg']}" if scored else "n/a")
+        _grade_pill(c, panel_right, cy, d["grade"]["label"], tone_color)
+        top = py - gap
 
 
 def _item_scores_slide(c, data):

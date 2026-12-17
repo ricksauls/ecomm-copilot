@@ -40,6 +40,7 @@ COOL = RGBColor(0x94, 0xA3, 0xB8)
 BORDER = RGBColor(0xD7, 0xDE, 0xEA)
 DIVIDER = RGBColor(0xEE, 0xF2, 0xF8)
 CARD_BG = RGBColor(0xF3, 0xF6, 0xFB)
+TRACK = RGBColor(0xE2, 0xE8, 0xF0)      # score-bar track on light panels
 WHITE = RGBColor(0xFF, 0xFF, 0xFF)
 PALE = RGBColor(0xEA, 0xEF, 0xF7)
 GREEN = RGBColor(0x16, 0xA3, 0x4A)
@@ -79,6 +80,30 @@ def _rect(slide, x, y, w, h, fill=None, line=None, line_w=0.75):
     """A positioned rectangle (card / pill / bar). Dimensions in inches."""
     shp = slide.shapes.add_shape(1, Inches(x), Inches(y), Inches(w), Inches(h))
     shp.shadow.inherit = False
+    if fill is None:
+        shp.fill.background()
+    else:
+        shp.fill.solid()
+        shp.fill.fore_color.rgb = fill
+    if line is None:
+        shp.line.fill.background()
+    else:
+        shp.line.color.rgb = line
+        shp.line.width = Pt(line_w)
+    return shp
+
+
+def _round_rect(slide, x, y, w, h, fill=None, line=None, line_w=0.75, radius=0.5):
+    """A rounded rectangle (panel / pill / bar). ``radius`` is the corner-radius
+    adjustment as a fraction of the shorter side (0 = square, 0.5 = full
+    stadium). Dimensions in inches."""
+    shp = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE,
+                                 Inches(x), Inches(y), Inches(w), Inches(h))
+    shp.shadow.inherit = False
+    try:
+        shp.adjustments[0] = radius
+    except (IndexError, ValueError):  # shape without an adjustment handle
+        pass
     if fill is None:
         shp.fill.background()
     else:
@@ -765,6 +790,30 @@ def _insights_slide(prs, data):
             break
 
 
+def _section_header(slide, x, y, w, text):
+    """Uppercase accent label with a hairline rule to the block's right edge —
+    the on-screen Content Scores section header. Returns the y below it."""
+    _text(slide, x, y, 3.4, 0.3, text.upper(), 12, ACCENT, bold=True, spacing=1.2)
+    # The one section ("Primary Content") is short; start the rule past a width
+    # that clears it rather than measuring (python-pptx can't size text).
+    rule_x = x + 1.9
+    _rect(slide, rule_x, y + 0.17, x + w - rule_x, 0.014, fill=BORDER)
+    return y + 0.46
+
+
+def _grade_pill(slide, right, cy, text, color):
+    """A filled stadium status badge (white text), right edge at ``right`` and
+    vertically centered on ``cy`` — the on-screen grade chip. Width is estimated
+    from the character count since python-pptx can't measure rendered text."""
+    h = 0.3
+    # Padding clears the stadium caps (radius h/2); width grows with the label.
+    w = 0.34 + len(text) * 0.078
+    x = right - w
+    _round_rect(slide, x, cy - h / 2, w, h, fill=color, radius=0.5)
+    _text(slide, x, cy - h / 2, w, h, text, 9, WHITE, bold=True,
+          align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
+
+
 def _readiness_slide(prs, data):
     s = _slide(prs)
     _fill_bg(s, WHITE)
@@ -773,25 +822,43 @@ def _readiness_slide(prs, data):
            f"{'' if r['scored_count'] == 1 else 's'}" if r["available"]
            else "No products scored yet")
     y = _heading(s, "Content Readiness Scorecard", sub)
-    _label(s, MARGIN, y, "Primary Content")
-    ry = y + 0.3
     usable = PAGE_W - 2 * MARGIN
-    bar_x = MARGIN + 2.0
-    bar_w = usable - 2.0 - 2.0
-    for d in r["dimensions"]:
-        _text(s, MARGIN, ry, 1.9, 0.3, d["label"], 11, INK, bold=True)
-        _rect(s, bar_x, ry + 0.05, bar_w, 0.12, fill=DIVIDER)
-        if d["avg"]:
-            _rect(s, bar_x, ry + 0.05, bar_w * min(d["avg"], 100) / 100, 0.12,
-                  fill=_TONE.get(d["grade"]["tone"], COOL))
-        _text(s, bar_x + bar_w + 0.15, ry, 0.5, 0.3,
-              f"{d['avg']}" if d["avg"] is not None else "n/a", 12, INK, bold=True)
-        _text(s, bar_x + bar_w + 0.7, ry, 1.3, 0.3, d["grade"]["label"], 9,
-              _TONE.get(d["grade"]["tone"], COOL), bold=True)
-        ry += 0.5
+
     if not r["dimensions"]:
-        _text(s, MARGIN, ry, usable, 0.3,
+        _text(s, MARGIN, y + 0.1, usable, 0.3,
               "Score this brand's products to populate the scorecard.", 11, SLATE)
+        return
+
+    y = _section_header(s, MARGIN, y + 0.05, usable, "Primary Content")
+    panel_right = MARGIN + usable - 0.22   # inner right edge pills anchor to
+    bar_x = MARGIN + 2.1
+    score_right = panel_right - 1.72       # right edge of the score column
+    bar_w = score_right - 0.55 - bar_x
+    panel_h, gap = 0.7, 0.18
+    for d in r["dimensions"]:
+        scored = d["avg"] is not None
+        tone_color = _TONE.get(d["grade"]["tone"], COOL) if scored else COOL
+        cy = y + panel_h / 2
+        # Panel + border, with a left accent bracket in the grade tone.
+        _round_rect(s, MARGIN, y, usable, panel_h, fill=CARD_BG, line=BORDER, radius=0.1)
+        _round_rect(s, MARGIN + 0.09, y + 0.12, 0.055, panel_h - 0.24,
+                    fill=tone_color, radius=0.5)
+        # Dimension label.
+        _text(s, MARGIN + 0.3, y, 1.7, panel_h, d["label"], 13, INK, bold=True,
+              anchor=MSO_ANCHOR.MIDDLE)
+        # Score bar: stadium track + tone-colored fill.
+        th = 0.14
+        by = cy - th / 2
+        _round_rect(s, bar_x, by, bar_w, th, fill=TRACK, radius=0.5)
+        if d["avg"]:
+            _round_rect(s, bar_x, by, bar_w * min(d["avg"], 100) / 100, th,
+                        fill=tone_color, radius=0.5)
+        # Score number + grade pill.
+        _text(s, score_right - 0.9, y, 0.9, panel_h,
+              f"{d['avg']}" if scored else "n/a", 20, tone_color, bold=True,
+              align=PP_ALIGN.RIGHT, anchor=MSO_ANCHOR.MIDDLE)
+        _grade_pill(s, panel_right, cy, d["grade"]["label"], tone_color)
+        y += panel_h + gap
 
 
 def _item_scores_slide(prs, data):
