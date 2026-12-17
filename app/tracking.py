@@ -296,6 +296,44 @@ def ratings_score(conn: sqlite3.Connection, user_id: int, brands: list[str],
     return {"avg": avg, "rated_count": len(ratings), "review_total": review_total}
 
 
+def ratings_by_item(conn: sqlite3.Connection, user_id: int, brands: list[str]) -> list[dict]:
+    """Latest star rating + review count for each of a brand's managed products.
+
+    Backs the report's Ratings & Reviews slide (the per-item table and reviews-by-item
+    chart). Unlike :func:`ratings_score` this keeps products separate and includes the
+    brand's items that have **no** captured rating yet (``rating``/``review_count`` come
+    back ``None``) so the table can show them as "—", mirroring the on-screen view.
+    Returns ``[{item_id, title, rating, review_count}]`` most-reviewed first (rated
+    products before unrated), then by title. An empty ``brands`` scope short-circuits.
+    """
+    wanted = [b.strip().lower() for b in brands if b and b.strip()]
+    if not wanted:
+        return []
+
+    placeholders = ",".join("?" for _ in wanted)
+    # Every managed item for the brand, LEFT-joined to its most recent facts snapshot
+    # (newest captured_at wins), so an unrated item still appears with NULL rating.
+    rows = conn.execute(
+        "SELECT p.item_id AS item_id, p.title AS title, f.rating AS rating, "
+        "       f.review_count AS review_count "
+        "FROM portfolio_items p "
+        "LEFT JOIN ("
+        "  SELECT portfolio_item_id, rating, review_count FROM ("
+        "    SELECT portfolio_item_id, rating, review_count, ROW_NUMBER() OVER ("
+        "      PARTITION BY portfolio_item_id ORDER BY captured_at DESC, id DESC) AS rn "
+        "    FROM portfolio_item_facts WHERE user_id = ?"
+        "  ) WHERE rn = 1"
+        ") f ON f.portfolio_item_id = p.id "
+        "WHERE p.user_id = ? AND LOWER(TRIM(p.brand)) IN (" + placeholders + ") "
+        # Rated products first (NULL review_count sinks via COALESCE), highest volume
+        # at the top, then alphabetical so the order is stable.
+        "ORDER BY COALESCE(f.review_count, -1) DESC, p.title",
+        [user_id, user_id, *wanted],
+    ).fetchall()
+    return [{"item_id": r["item_id"], "title": r["title"], "rating": r["rating"],
+             "review_count": r["review_count"]} for r in rows]
+
+
 def _as_int_bool(value) -> int | None:
     """Normalize a tri-state boolean fact to 1/0/NULL for storage."""
     if value is None:

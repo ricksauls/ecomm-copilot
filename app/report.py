@@ -20,6 +20,7 @@ calls it the same way the on-demand route does.
 
 import logging
 import os
+import re
 from datetime import UTC, datetime
 
 from app import (
@@ -57,6 +58,81 @@ def grade(score) -> dict:
         if score >= threshold:
             return {"label": label, "tone": tone}
     return {"label": "Critical", "tone": "bad"}
+
+
+def letter_grade(score) -> dict:
+    """A compact A/B/C letter for a 0-100 score → ``{label, tone}``.
+
+    Bands follow the app's own score bands (strong 80+, moderate 60-79, weak
+    <60, per the PDP results screen), so a letter's color matches the word grade
+    from :func:`grade`. ``None`` yields a muted dash. Used for the per-item
+    scorecard's Overall column.
+    """
+    if score is None:
+        return {"label": "–", "tone": "muted"}
+    if score >= jobs.READINESS_STRONG_MIN:
+        return {"label": "A", "tone": "good"}
+    if score >= 60:
+        return {"label": "B", "tone": "warn"}
+    return {"label": "C", "tone": "bad"}
+
+
+# A dimension's cheap sub-metric comes only from data already stored: the item's
+# title length, or a count the scorer states verbatim in its findings (its output
+# format is deterministic). Imagery/SEO are intentionally omitted — their metrics
+# aren't reliably derivable without re-scoring — so those cells show the score alone.
+_BULLET_COUNT_RE = re.compile(r"(\d+)\s+key features", re.IGNORECASE)
+_WORD_COUNT_RE = re.compile(r"(\d+)\s*-?\s*word", re.IGNORECASE)
+
+
+def _item_submetric(key: str, title: str | None, findings: list[str]) -> str | None:
+    """A compact sub-metric string for a content dimension's scorecard cell, or
+    ``None`` when nothing reliable is on hand (so the cell renders the score alone).
+
+    Only cheap, stored-data sources are used: the title's character count, and the
+    bullet/word counts the scorer writes into its findings. A findings list that
+    doesn't carry the count (e.g. an AI-only path, or demo data) simply yields None.
+    """
+    if key == "title":
+        n = len((title or "").strip())
+        return f"{n}ch" if n else None
+    text = " ".join(findings or [])
+    if key == "key_features":
+        if re.search(r"\bno key features\b", text, re.IGNORECASE):
+            return "0 blt"
+        m = _BULLET_COUNT_RE.search(text)
+        return f"{int(m.group(1))} blt" if m else None
+    if key == "description":
+        m = _WORD_COUNT_RE.search(text)
+        return f"{int(m.group(1))}w" if m else None
+    return None
+
+
+def _item_score_rows(detail_rows: list[dict]) -> list[dict]:
+    """Shape ``jobs.readiness_items_detail`` rows into the per-item Content Scores
+    table: overall score + letter grade, then one color-coded cell per primary
+    dimension (score tone + cheap sub-metric). Worst-first order is preserved.
+    """
+    rows = []
+    for r in detail_rows:
+        dims = r["dims"]
+        cells = []
+        for key in jobs.PRIMARY_DIMENSION_ORDER:
+            d = dims.get(key, {})
+            sc = r["dimensions"].get(key)
+            cells.append({
+                "key": key,
+                "label": d.get("label") or key.replace("_", " ").title(),
+                "score": sc,
+                "tone": grade(sc)["tone"],
+                "sub": _item_submetric(key, r["title"], d.get("findings")),
+            })
+        rows.append({
+            "item_id": r["item_id"], "title": r["title"],
+            "score": r["overall"], "grade": grade(r["overall"]),
+            "letter": letter_grade(r["overall"]), "cells": cells,
+        })
+    return rows
 
 
 def _delta(value, *, lower_is_better: bool = False, unit: str = "pts") -> dict:
@@ -497,36 +573,130 @@ def _insights(cards, discovery) -> list[dict]:
     return out[:4]
 
 
-def _priority_fixes(breakdown) -> list[dict]:
-    """Listing-readiness fix rows from the content-gap breakdown.
+# Thresholds the scorer itself grades against (app.scoring): a 150-word description
+# floor, a 50-75 char title sweet spot, a 3-10 bullet range, and a 6+ image gallery.
+# The Priority Fixes rows are built straight from these so every flagged issue is a
+# real, measured threshold miss — never an invented number.
+_FIX_DESC_MIN_WORDS = 150
+_FIX_DESC_THIN_WORDS = 80   # the scorer's own lower band; below it a description is High-impact thin
+_FIX_TITLE_MAX_CH = 75
+_FIX_TITLE_MIN_CH = 50
+_FIX_BULLET_MIN = 3
+_FIX_IMAGE_TARGET = 6
+_IMAGE_COUNT_RE = re.compile(r"(\d+)\s+images?", re.IGNORECASE)
 
-    One row per gapped product/dimension: ``{item, issue, impact, action}``.
-    Impact is High for a copy gap (copy drives indexing + conversion directly),
-    Medium for an imagery gap — matching how the Opportunities area prioritizes.
-    Worst scores first so the highest-leverage fixes lead.
+# The scorer's canonical remedy per dimension, phrased for the slide. Each matches
+# the scorer's own recommendation wording and thresholds, so the action never
+# promises a target the app doesn't grade against.
+_FIX_ACTION = {
+    "description": "Expand the description to 150+ words — scannable and keyword-rich.",
+    "title": "Tighten the title to 50-75 characters for full display in search.",
+    "key_features": "Add 3-10 benefit-led bullets.",
+    "imagery": "Add more product images to reach 6+.",
+}
+
+
+def _avail_dim(dims: dict, key: str) -> dict | None:
+    """A dimension's detail dict when it's present and was measurable, else ``None`` —
+    so a fix is never built from an unscored dimension."""
+    d = dims.get(key)
+    return d if d and d.get("available", True) else None
+
+
+def _priority_fixes(detail_rows: list[dict]) -> list[dict]:
+    """One fix row per measured content-gap, grouped by product (worst overall first).
+
+    Each row — ``{item, issue, impact, action}`` — is a concrete threshold miss read
+    from the scorer's own findings against the app's real thresholds (description
+    words, title length, bullet count, image count). Nothing is emitted for a metric
+    the scorer didn't state, so the slide never invents a count or a remedy. Impact
+    follows leverage: a thin description is High when it's well short of the minimum
+    (below the scorer's 80-word floor) and Medium otherwise; a missing bullet or image
+    is Medium; an over-length title is a Low-impact presentation fix.
     """
     fixes: list[dict] = []
-    for it in breakdown["copy_items"]:
-        # weak is worst-first; name the weakest copy dimension in the issue.
-        worst = it["weak"][0]
-        others = len(it["weak"]) - 1
-        issue = f"{worst['label']} scores {worst['score']}/100"
-        if others:
-            issue += f" (+{others} more copy field{'' if others == 1 else 's'} below target)"
-        fixes.append({
-            "item": it["title"] or it["item_id"], "issue": issue, "impact": "High",
-            "action": "Rewrite copy to lift the weak fields above target.",
-        })
-    for it in breakdown["image_items"]:
-        fixes.append({
-            "item": it["title"] or it["item_id"],
-            "issue": f"Imagery scores {it['score']}/100",
-            "impact": "Medium",
-            "action": "Add/upgrade images (resolution, count, lifestyle coverage).",
-        })
-    # High impact first, then by nothing in particular (stable within group).
-    fixes.sort(key=lambda f: 0 if f["impact"] == "High" else 1)
+    for r in detail_rows:
+        title = r.get("title")
+        dims = r.get("dims") or {}
+
+        # Description depth — the highest-leverage copy gap.
+        d = _avail_dim(dims, "description")
+        if d is not None:
+            words = _desc_word_count(d)
+            if words is not None and words < _FIX_DESC_MIN_WORDS:
+                fixes.append({
+                    "item": title or r.get("item_id"),
+                    "issue": f"Description only {words}w — below 150-word minimum",
+                    "impact": "High" if words < _FIX_DESC_THIN_WORDS else "Medium",
+                    "action": _FIX_ACTION["description"],
+                })
+
+        # Key features — too few bullets to convey benefits.
+        d = _avail_dim(dims, "key_features")
+        if d is not None:
+            bullets = _bullet_count(d.get("findings"))
+            if bullets is not None and bullets < _FIX_BULLET_MIN:
+                label = ("No key features" if bullets == 0
+                         else f"Only {bullets} key features")
+                fixes.append({
+                    "item": title or r.get("item_id"),
+                    "issue": f"{label} — below 3-bullet minimum",
+                    "impact": "Medium", "action": _FIX_ACTION["key_features"],
+                })
+
+        # Imagery — a thin gallery (count below the 6-image target).
+        d = _avail_dim(dims, "imagery")
+        if d is not None:
+            m = _IMAGE_COUNT_RE.search(" ".join(d.get("findings") or []))
+            if m and int(m.group(1)) < _FIX_IMAGE_TARGET:
+                fixes.append({
+                    "item": title or r.get("item_id"),
+                    "issue": f"Only {int(m.group(1))} images — below the 6-image target",
+                    "impact": "Medium", "action": _FIX_ACTION["imagery"],
+                })
+
+        # Title length — a Low-impact presentation fix (outside the 50-75 sweet spot).
+        d = _avail_dim(dims, "title")
+        n = len((title or "").strip())
+        if d is not None and n:
+            if n > _FIX_TITLE_MAX_CH:
+                fixes.append({
+                    "item": title or r.get("item_id"),
+                    "issue": f"Title {n}ch — exceeds 75-char ideal",
+                    "impact": "Low", "action": _FIX_ACTION["title"],
+                })
+            elif n < _FIX_TITLE_MIN_CH:
+                fixes.append({
+                    "item": title or r.get("item_id"),
+                    "issue": f"Title {n}ch — below 50-char minimum",
+                    "impact": "Low", "action": _FIX_ACTION["title"],
+                })
     return fixes
+
+
+def _desc_word_count(dim: dict) -> int | None:
+    """Word count the scorer stated for a description, or 0 when it flagged a missing
+    description (the scorer only emits its "Add a description" rec at zero words).
+    ``None`` when no count is derivable (an AI-only path or demo data), so no row is
+    emitted rather than a guessed one."""
+    text = " ".join(dim.get("findings") or [])
+    m = _WORD_COUNT_RE.search(text)
+    if m:
+        return int(m.group(1))
+    recs = " ".join(dim.get("recommendations") or []).lower()
+    if "add a description" in recs:
+        return 0
+    return None
+
+
+def _bullet_count(findings: list[str]) -> int | None:
+    """Bullet count the scorer stated for key features, 0 when it flagged none, or
+    ``None`` when no count is derivable."""
+    text = " ".join(findings or [])
+    if re.search(r"\bno key features\b", text, re.IGNORECASE):
+        return 0
+    m = _BULLET_COUNT_RE.search(text)
+    return int(m.group(1)) if m else None
 
 
 def _recommendations(cards, discovery, readiness, breakdown) -> list[dict]:
@@ -578,6 +748,57 @@ def _recommendations(cards, discovery, readiness, breakdown) -> list[dict]:
                      "body": "No critical gaps this period. Hold the current content and "
                              "placement cadence, and keep monitoring for competitor moves."})
     return recs
+
+
+def _rating_tone(rating) -> str:
+    """Tone for a 0-5 star rating on the reviews-by-item bars: healthy retail ratings
+    (4.0+) read green, soft (3.0-3.9) amber, poor (<3) red, unknown muted."""
+    if rating is None:
+        return "muted"
+    if rating >= 4.0:
+        return "good"
+    if rating >= 3.0:
+        return "warn"
+    return "bad"
+
+
+def _ratings(conn, user_id: int, mine_brands: list[str], period: str, has_data: bool) -> dict:
+    """Ratings & Reviews slide data: Avg Star Rating + Total Reviews KPIs (with
+    period-over-period deltas) and a per-item rating/review list for the table and the
+    reviews-by-item chart. Degrades to an unavailable state (dashes) when no product is
+    rated. Deltas need both a current and a prior reading, so they're absent without a
+    completed prior period or before any rating exists.
+    """
+    cur = tracking.ratings_score(conn, user_id, mine_brands)
+    available = cur["avg"] is not None
+    avg_delta = rev_delta = None
+    if available and has_data:
+        prior_end = ci_analysis.period_bounds(period, 1)[1]
+        prior = tracking.ratings_score(conn, user_id, mine_brands,
+                                       as_of=f"{prior_end} 23:59:59")
+        if prior["avg"] is not None:
+            avg_delta = round(cur["avg"] - prior["avg"], 1)
+            rev_delta = cur["review_total"] - prior["review_total"]
+    items = tracking.ratings_by_item(conn, user_id, mine_brands)
+    for it in items:
+        it["tone"] = _rating_tone(it["rating"])
+    return {
+        "available": available,
+        "avg_card": {
+            "value": f"{cur['avg']:g}" if available else None,
+            "available": available,
+            "delta": _delta(avg_delta, unit="★"),
+            "caption": f"{cur['rated_count']} rated product"
+                       f"{'' if cur['rated_count'] == 1 else 's'}",
+        },
+        "reviews_card": {
+            "value": f"{cur['review_total']:,}" if available else None,
+            "available": available,
+            "delta": _delta(rev_delta, unit="reviews"),
+            "caption": "across tracked products",
+        },
+        "items": items,
+    }
 
 
 def assemble_business_report(conn, user_id: int, group, period: str) -> dict:
@@ -637,9 +858,8 @@ def assemble_business_report(conn, user_id: int, group, period: str) -> dict:
     dims = jobs.readiness_dimension_averages(conn, user_id, mine_brands)
     for d in dims:
         d["grade"] = grade(d["avg"])
-    items = jobs.readiness_items(conn, user_id, mine_brands)
-    for it in items:
-        it["grade"] = grade(it["score"])
+    detail_rows = jobs.readiness_items_detail(conn, user_id, mine_brands)
+    items = _item_score_rows(detail_rows)
     overall = jobs.readiness_score(conn, user_id, mine_brands)
     readiness = {
         "overall": overall["avg"], "scored_count": overall["scored_count"],
@@ -651,8 +871,9 @@ def assemble_business_report(conn, user_id: int, group, period: str) -> dict:
     cards = _summary_cards(conn, user_id, group_id, period, mine_brands, has_data)
     discovery["insights"] = _insights(cards, discovery)
     highlights = _highlights(cards, discovery, readiness)
-    priority_fixes = _priority_fixes(breakdown)
+    priority_fixes = _priority_fixes(detail_rows)
     recommendations = _recommendations(cards, discovery, readiness, breakdown)
+    ratings = _ratings(conn, user_id, mine_brands, period, has_data)
     # Drop the internal detail blob before returning (highlights has consumed it).
     cards.pop("readiness_detail", None)
 
@@ -678,6 +899,7 @@ def assemble_business_report(conn, user_id: int, group, period: str) -> dict:
         "highlights": highlights,
         "discovery": discovery,
         "readiness": readiness,
+        "ratings": ratings,
         "priority_fixes": priority_fixes,
         "recommendations": recommendations,
     }

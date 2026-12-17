@@ -26,14 +26,21 @@ def _uid(db, email="user@example.com"):
     return db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()["id"]
 
 
-def _scored(db, uid, item_id, title, brand, t, f, d, img):
-    """Insert a scored product with primary-dimension detail."""
+def _scored(db, uid, item_id, title, brand, t, f, d, img, *, findings=None):
+    """Insert a scored product with primary-dimension detail. ``findings`` optionally
+    maps a dimension key to its scorer findings list, so tests can exercise the
+    metric-backed Priority Fixes / sub-metric paths with realistic notes."""
+    findings = findings or {}
     overall = round((t + f + d + img) / 4)
     result = {"overall": overall, "dimensions": [
-        {"key": "imagery", "label": "Imagery", "score": img, "weight": 25, "available": True},
-        {"key": "title", "label": "Title", "score": t, "weight": 25, "available": True},
-        {"key": "key_features", "label": "Key Features", "score": f, "weight": 30, "available": True},
-        {"key": "description", "label": "Description", "score": d, "weight": 20, "available": True},
+        {"key": "imagery", "label": "Imagery", "score": img, "weight": 25,
+         "available": True, "findings": findings.get("imagery", [])},
+        {"key": "title", "label": "Title", "score": t, "weight": 25,
+         "available": True, "findings": findings.get("title", [])},
+        {"key": "key_features", "label": "Key Features", "score": f, "weight": 30,
+         "available": True, "findings": findings.get("key_features", [])},
+        {"key": "description", "label": "Description", "score": d, "weight": 20,
+         "available": True, "findings": findings.get("description", [])},
     ]}
     db.execute(
         "INSERT INTO scored_items (user_id, item_id, url, title, brand, status, overall, result_json) "
@@ -83,7 +90,11 @@ def _seed_monitoring(db, uid, *, with_ci=True, with_scores=True):
 
     if with_scores:
         _scored(db, uid, "AAA111", "Tabasco Original 5 oz", "Tabasco", 92, 88, 95, 90)
-        _scored(db, uid, "BBB222", "Tabasco Chipotle 5 oz", "Tabasco", 70, 60, 48, 85)
+        # The weak product carries realistic findings so the metric-backed Priority
+        # Fixes path fires: a 60-word description (High) and a 4-image gallery (Medium).
+        _scored(db, uid, "BBB222", "Tabasco Chipotle 5 oz", "Tabasco", 70, 60, 48, 85,
+                findings={"description": ["60-word description (below the ~150 recommendation)"],
+                          "imagery": ["Only 4 images"]})
     db.commit()
     return gid
 
@@ -96,6 +107,60 @@ def test_grade_bands():
     assert report.grade(79)["label"] == "Needs Attention"
     assert report.grade(40)["label"] == "Critical"
     assert report.grade(None) == {"label": "n/a", "tone": "muted"}
+
+
+def test_letter_grade_bands():
+    # Compact A/B/C on the app's own score bands (strong 80+, moderate 60-79, weak <60).
+    assert report.letter_grade(95) == {"label": "A", "tone": "good"}
+    assert report.letter_grade(80)["label"] == "A"     # pinned to READINESS_STRONG_MIN
+    assert report.letter_grade(79)["label"] == "B"
+    assert report.letter_grade(60)["label"] == "B"
+    assert report.letter_grade(59)["label"] == "C"
+    assert report.letter_grade(None)["tone"] == "muted"
+
+
+def test_item_submetric_from_stored_data_only():
+    # Title: character count of the stored title (always available).
+    assert report._item_submetric("title", "Tabasco Original 5 oz", []) == "21ch"
+    assert report._item_submetric("title", "", ["ignored"]) is None
+    # Key features: bullet count from the scorer's deterministic finding.
+    assert report._item_submetric("key_features", None, ["6 key features"]) == "6 blt"
+    assert report._item_submetric("key_features", None, ["Only 2 key features"]) == "2 blt"
+    assert report._item_submetric("key_features", None, ["No key features"]) == "0 blt"
+    assert report._item_submetric("key_features", None, ["unrelated"]) is None
+    # Description: word count from either finding phrasing.
+    assert report._item_submetric("description", None, ["149-word description"]) == "149w"
+    assert report._item_submetric("description", None, ["Only 40 words"]) == "40w"
+    # Imagery (and anything else) is omitted by design — no guessed metric.
+    assert report._item_submetric("imagery", None, ["Main image on white background"]) is None
+
+
+def test_item_score_rows_shape():
+    detail = [{
+        "item_id": "A1", "title": "Tabasco Chipotle 5 oz", "overall": 66,
+        "dimensions": {"title": 70, "key_features": 100, "description": 48, "imagery": 85},
+        "dims": {
+            "title": {"label": "Title", "score": 70, "available": True,
+                      "recommendations": [], "findings": ["8 words (enough descriptors)"]},
+            "key_features": {"label": "Key features", "score": 100, "available": True,
+                             "recommendations": [], "findings": ["6 key features"]},
+            "description": {"label": "Description", "score": 48, "available": True,
+                            "recommendations": [], "findings": ["53-word description"]},
+            "imagery": {"label": "Imagery", "score": 85, "available": True,
+                        "recommendations": [], "findings": ["Main image OK"]},
+        },
+    }]
+    rows = report._item_score_rows(detail)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["score"] == 66 and row["letter"]["label"] == "B"
+    # Cells follow the fixed primary order; each carries a tone + cheap sub-metric.
+    assert [c["key"] for c in row["cells"]] == list(jobs.PRIMARY_DIMENSION_ORDER)
+    by_key = {c["key"]: c for c in row["cells"]}
+    assert by_key["title"]["sub"] == "21ch" and by_key["title"]["tone"] == "warn"
+    assert by_key["key_features"]["sub"] == "6 blt"
+    assert by_key["description"]["sub"] == "53w" and by_key["description"]["tone"] == "bad"
+    assert by_key["imagery"]["sub"] is None and by_key["imagery"]["score"] == 85
 
 
 # ── readiness_dimension_averages ─────────────────────────────────────────────
@@ -152,8 +217,21 @@ def test_assemble_populated(app):
         assert data["cards"]["content_readiness"]["available"]
         # Readiness scorecard is primary dimensions only.
         assert [d["key"] for d in data["readiness"]["dimensions"]] == list(jobs.PRIMARY_DIMENSION_ORDER)
-        # The weak product (Chipotle: description 48) drives a priority fix + recs.
-        assert any(f["impact"] == "High" for f in data["priority_fixes"])
+        # Per-item Content Scores rows carry overall + letter grade and one cell per
+        # primary dimension (worst-first: Chipotle overall 66 before Original 91).
+        items = data["readiness"]["items"]
+        assert [it["item_id"] for it in items] == ["BBB222", "AAA111"]
+        assert items[0]["letter"]["label"] in {"A", "B", "C"}
+        assert [c["key"] for c in items[0]["cells"]] == list(jobs.PRIMARY_DIMENSION_ORDER)
+        # Title sub-metric is the stored title's char count even without findings.
+        title_cell = next(c for c in items[0]["cells"] if c["key"] == "title")
+        assert title_cell["sub"] == f"{len('Tabasco Chipotle 5 oz')}ch"
+        # The weak product (Chipotle) drives metric-backed priority fixes: a High
+        # thin-description fix and a Medium thin-gallery fix, each citing the real count.
+        fixes = data["priority_fixes"]
+        assert any(f["impact"] == "High" and "60w" in f["issue"]
+                   and "150-word minimum" in f["issue"] for f in fixes)
+        assert any(f["impact"] == "Medium" and "4 images" in f["issue"] for f in fixes)
         assert any(r["priority"] == "High" for r in data["recommendations"])
         # "pepper sauce" has no mine ranking → flagged as a no-rank keyword.
         assert "pepper sauce" in data["discovery"]["no_rank_keywords"]
@@ -168,6 +246,64 @@ def test_assemble_populated(app):
             tr = data["cards"][key]["trend"]
             assert tr["unit"] == unit
             assert len(tr["values"]) == len(tr["dates"])
+
+
+def _detail_row(item_id, title, dims):
+    """A minimal readiness_items_detail row for _priority_fixes: each dims value is a
+    dict with optional score/findings/recommendations/available."""
+    full = {k: {"label": k, "score": d.get("score"), "available": d.get("available", True),
+                "findings": d.get("findings", []),
+                "recommendations": d.get("recommendations", [])}
+            for k, d in dims.items()}
+    return {"item_id": item_id, "title": title, "dims": full}
+
+
+def test_priority_fixes_one_row_per_measured_gap():
+    long_title = "T" * 90   # exceeds the 75-char ideal
+    rows = [
+        _detail_row("T1", long_title, {
+            "description": {"findings": ["53-word description (below the ~150 recommendation)"]},
+            "key_features": {"findings": ["No key features"]},
+            "imagery": {"findings": ["Only 4 images"]},
+            "title": {"findings": ["Title length 90 chars (well outside 50-75)"]},
+        }),
+        _detail_row("T2", "Short", {   # 5-char title (below 50); empty description → 0 words
+            "description": {"recommendations": ["Add a description (150+ words, scannable, keyword-rich)"]},
+            "imagery": {"findings": ["8 images (rich gallery)"]},  # at/above 6 → no row
+            "title": {"findings": ["Title length 5 chars (well outside 50-75)"]},
+        }),
+        _detail_row("T3", "x" * 60, {  # 60-char title (in range); rich description
+            "description": {"findings": ["180-word description"]},  # >= 150 → no row
+        }),
+    ]
+    fixes = report._priority_fixes(rows)
+    by = {(f["item"], f["issue"]): f["impact"] for f in fixes}
+    # T1: thin description is High (below the 80-word floor); missing bullets + thin
+    # gallery are Medium; an over-length title is a Low presentation fix.
+    assert by[(long_title, "Description only 53w — below 150-word minimum")] == "High"
+    assert by[(long_title, "No key features — below 3-bullet minimum")] == "Medium"
+    assert by[(long_title, "Only 4 images — below the 6-image target")] == "Medium"
+    assert by[(long_title, "Title 90ch — exceeds 75-char ideal")] == "Low"
+    # T2: an empty description reads as 0 words (High); a 5-char title is below 50 (Low);
+    # a rich 8-image gallery is at/above the target, so no imagery row.
+    assert by[("Short", "Description only 0w — below 150-word minimum")] == "High"
+    assert by[("Short", "Title 5ch — below 50-char minimum")] == "Low"
+    assert not any(it == "Short" and "image" in iss.lower() for (it, iss) in by)
+    # T3: every metric meets target → no rows at all for that product.
+    assert not any(it == "x" * 60 for (it, iss) in by)
+    # Every fix carries a non-empty action (the scorer's canonical remedy).
+    assert all(f["action"] for f in fixes)
+
+
+def test_priority_fixes_skips_metrics_without_a_count():
+    # A dimension the scorer scored but left no parseable count (e.g. an AI-only path)
+    # yields no row — the slide never guesses a number it can't read.
+    rows = [_detail_row("T1", "x" * 60, {
+        "description": {"findings": ["Keyword-rich copy"]},   # no word count stated
+        "key_features": {"findings": ["Benefit-led bullets"]},  # no count
+        "imagery": {"available": False, "findings": []},        # not measured
+    })]
+    assert report._priority_fixes(rows) == []
 
 
 def test_meta_brand_name_prefers_mine_brand(app):
@@ -318,6 +454,59 @@ def test_ratings_score_brand_scoped_latest_and_as_of(app):
         # Empty / unmatched brand → empty result, no crash.
         assert tracking.ratings_score(db, uid, [])["avg"] is None
         assert tracking.ratings_score(db, uid, ["Nope"])["avg"] is None
+
+
+def test_ratings_by_item_latest_and_includes_unrated(app):
+    with app.app_context():
+        db = get_db()
+        uid = create_local_user("rbi@example.com", "password123")
+        p1 = _add_tracked_item(db, uid, "Tabasco", "https://w/ip/1", "T1")
+        p2 = _add_tracked_item(db, uid, "Tabasco", "https://w/ip/2", "T2")
+        _add_tracked_item(db, uid, "Tabasco", "https://w/ip/3", "T3")  # never rated
+        pc = _add_tracked_item(db, uid, "Frank's", "https://w/ip/4", "F1")
+        _add_fact(db, uid, p1, "T1", 4.0, 100, "2026-01-01 00:00:00")
+        _add_fact(db, uid, p1, "T1", 4.6, 150, "2026-02-01 00:00:00")  # newer wins
+        _add_fact(db, uid, p2, "T2", 4.8, 50, "2026-02-01 00:00:00")
+        _add_fact(db, uid, pc, "F1", 3.0, 999, "2026-02-01 00:00:00")   # other brand
+        db.commit()
+        rows = tracking.ratings_by_item(db, uid, ["Tabasco"])
+        # Most-reviewed first; the unrated item still appears (rating/reviews None), last.
+        assert [r["item_id"] for r in rows] == ["T1", "T2", "T3"]
+        assert rows[0]["rating"] == 4.6 and rows[0]["review_count"] == 150
+        assert rows[2]["item_id"] == "T3"  # the never-rated item still surfaces, last
+        assert rows[2]["rating"] is None and rows[2]["review_count"] is None
+        assert tracking.ratings_by_item(db, uid, []) == []
+
+
+def test_rating_tone_bands():
+    assert report._rating_tone(4.5) == "good"
+    assert report._rating_tone(4.0) == "good"
+    assert report._rating_tone(3.9) == "warn"
+    assert report._rating_tone(3.0) == "warn"
+    assert report._rating_tone(2.9) == "bad"
+    assert report._rating_tone(None) == "muted"
+
+
+def test_ratings_block_available_and_empty(app):
+    with app.app_context():
+        db = get_db()
+        uid = create_local_user("rblk@example.com", "password123")
+        p1 = _add_tracked_item(db, uid, "Tabasco", "https://w/ip/1", "T1")
+        p2 = _add_tracked_item(db, uid, "Tabasco", "https://w/ip/2", "T2")
+        _add_fact(db, uid, p1, "T1", 4.8, 300, "2026-02-01 00:00:00")
+        _add_fact(db, uid, p2, "T2", 2.6, 40, "2026-02-01 00:00:00")
+        db.commit()
+        r = report._ratings(db, uid, ["Tabasco"], "wow", has_data=False)
+        assert r["available"] is True
+        assert r["avg_card"]["value"] == "3.7"            # mean(4.8, 2.6)
+        assert r["reviews_card"]["value"] == "340"        # 300 + 40
+        assert r["avg_card"]["delta"]["display"] is None  # no prior period → no delta
+        tones = {it["item_id"]: it["tone"] for it in r["items"]}
+        assert tones == {"T1": "good", "T2": "bad"}
+        # No brand / no ratings → unavailable, dashes, empty list.
+        empty = report._ratings(db, uid, [], "wow", has_data=False)
+        assert empty["available"] is False
+        assert empty["avg_card"]["value"] is None and empty["items"] == []
 
 
 def _add_keyword(db, uid, pid, slot, keyword):

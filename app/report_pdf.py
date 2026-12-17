@@ -49,6 +49,7 @@ COOL = colors.HexColor("#94a3b8")       # labels, captions
 BORDER = colors.HexColor("#d7deea")
 DIVIDER = colors.HexColor("#eef2f8")
 CARD_BG = colors.HexColor("#f3f6fb")
+TRACK = colors.HexColor("#e2e8f0")      # score-bar track on light panels
 WHITE = colors.white
 GREEN = colors.HexColor("#16a34a")
 RED = colors.HexColor("#ff3b30")
@@ -65,6 +66,10 @@ AMBER_BG = colors.HexColor("#fdf4e3")
 _TONE_COLOR = {"good": GREEN, "warn": AMBER, "bad": RED, "muted": COOL,
                "info": ACCENT, "up": GREEN, "down": RED, "flat": COOL}
 _IMPACT_COLOR = {"High": RED, "Medium": AMBER, "Low": SLATE}
+# Content Scores by Item table: Item + Overall, then the four primary dimensions
+# (labels match app.jobs.PRIMARY_DIMENSION_ORDER). Fractions sum to 1.
+_SCORE_COLS = ("Item", "Overall", "Title", "Key Features", "Description", "Imagery")
+_SCORE_FRACS = (0.33, 0.13, 0.135, 0.135, 0.135, 0.135)
 
 
 def _style(size, color=INK, *, bold=False, leading=None, align=TA_LEFT, tracking=0) -> ParagraphStyle:
@@ -179,6 +184,8 @@ def _agenda_slide(c, has_data):
         rows.append(("02", "Product Discovery", "Search ranking and share of digital shelf"))
     rows.append((f"{len(rows) + 1:02d}", "Content Readiness",
                  "Primary content quality, scored per product"))
+    rows.append((f"{len(rows) + 1:02d}", "Ratings & Reviews",
+                 "Star ratings and review volume by product"))
     rows.append((f"{len(rows) + 1:02d}", "Action Plan",
                  "Prioritized recommendations and next steps"))
     # Row type sizes are ~20% larger than the headline agenda default so the
@@ -977,71 +984,300 @@ def _insights_slide(c, data):
             break
 
 
-def _bar(c, x, y, w, value, color):
-    """A horizontal score bar (0-100) with a filled portion."""
-    track_h = 9
-    c.setFillColor(DIVIDER)
-    c.roundRect(x, y, w, track_h, 2, stroke=0, fill=1)
-    if value:
-        c.setFillColor(color)
-        c.roundRect(x, y, w * min(value, 100) / 100, track_h, 2, stroke=0, fill=1)
+def _section_header(c, text, y_top):
+    """An uppercase accent label with a hairline rule running to the right margin.
+
+    Mirrors the on-screen Content Scores section headers (e.g. "PRIMARY
+    CONTENT"): the tracked label sits at the left, a 1pt rule fills the rest of
+    the row. Returns the y where the first row below should begin.
+    """
+    size, spacing = 11, 1.2
+    upper = text.upper()
+    baseline = y_top - size
+    _tracked(c, upper, MARGIN, baseline, "Helvetica-Bold", size, ACCENT, spacing)
+    # ``stringWidth`` ignores the canvas char-spacing, so add it back per gap to
+    # start the rule just past the label.
+    label_w = c.stringWidth(upper, "Helvetica-Bold", size) + spacing * max(len(upper) - 1, 0)
+    rule_y = baseline + size * 0.32
+    c.setStrokeColor(BORDER)
+    c.setLineWidth(1)
+    c.line(MARGIN + label_w + 14, rule_y, PAGE_W - MARGIN, rule_y)
+    return baseline - 16
+
+
+def _grade_pill(c, right, cy, text, color):
+    """A filled stadium status badge (centered white text), right edge anchored at
+    ``right`` and vertically centered on ``cy`` — the on-screen grade chip."""
+    size, h = 8.5, 22
+    # Pad must clear the stadium's corner radius (h/2) so an end glyph never sits in the
+    # curved cap. reportlab's Helvetica-Bold isn't embedded, and some PDF viewers render
+    # it with a wider substitute face (~1.26x the standard metric). So size the stadium
+    # for that widest case — the longest grade, "Needs Attention", then never spills past
+    # the caps — but seat the label on a mid estimate (~1.13x) of its rendered width, so
+    # it reads centered whether the viewer uses the standard metric or the wider face
+    # (drawCentredString would center the narrow metric and let wide glyphs drift right).
+    pad = h / 2 + 6
+    metric = c.stringWidth(text, "Helvetica-Bold", size)
+    w = metric * 1.26 + 2 * pad
+    x = right - w
+    c.setFillColor(color)
+    c.roundRect(x, cy - h / 2, w, h, h / 2, stroke=0, fill=1)
+    c.setFont("Helvetica-Bold", size)
+    c.setFillColor(WHITE)
+    c.drawString(x + w / 2 - metric * 1.13 / 2, cy - size / 2 + 1, text)
 
 
 def _readiness_slide(c, data):
-    """Content Readiness Scorecard — per-dimension bars + overall."""
+    """Content Readiness Scorecard — a grouped section header over per-dimension
+    panels (left accent bracket, score bar, grade pill), mirroring the on-screen
+    Content Scores layout."""
     _bg(c, WHITE)
     r = data["readiness"]
     sub = (f"Overall {r['overall']}/100 across {r['scored_count']} product"
            f"{'' if r['scored_count'] == 1 else 's'}" if r["available"]
            else "No products scored yet")
     y = _heading(c, "Content Readiness Scorecard", sub=sub)
-    _label(c, "Primary Content", MARGIN, y - 4, color=COOL)
-    ry = y - 24
-    usable = PAGE_W - 2 * MARGIN
-    bar_x = MARGIN + 190
-    bar_w = usable - 190 - 150
-    for d in r["dimensions"]:
-        c.setFont("Helvetica-Bold", 11)
-        c.setFillColor(INK)
-        c.drawString(MARGIN, ry - 10, d["label"])
-        tone = d["grade"]["tone"]
-        _bar(c, bar_x, ry - 13, bar_w, d["avg"] or 0, _TONE_COLOR.get(tone, COOL))
-        c.setFont("Helvetica-Bold", 12)
-        c.setFillColor(INK if d["avg"] is not None else COOL)
-        c.drawString(bar_x + bar_w + 14, ry - 12, f"{d['avg']}" if d["avg"] is not None else "n/a")
-        # Grade pill.
-        c.setFont("Helvetica-Bold", 9)
-        c.setFillColor(_TONE_COLOR.get(tone, COOL))
-        c.drawString(bar_x + bar_w + 50, ry - 12, d["grade"]["label"])
-        ry -= 40
+
     if not r["dimensions"]:
         c.setFont("Helvetica", 11)
         c.setFillColor(SLATE)
-        c.drawString(MARGIN, ry - 10, "Score this brand's products to populate the scorecard.")
+        c.drawString(MARGIN, y - 16, "Score this brand's products to populate the scorecard.")
+        return
+
+    usable = PAGE_W - 2 * MARGIN
+    panel_right = MARGIN + usable - 18   # inner right edge pills anchor to
+    bar_x = MARGIN + 180
+    score_right = panel_right - 136      # right edge of the score column
+    bar_w = score_right - 48 - bar_x
+
+    top = _section_header(c, "Primary Content", y - 2)
+    panel_h, gap = 52, 12
+    for d in r["dimensions"]:
+        py = top - panel_h
+        cy = py + panel_h / 2
+        scored = d["avg"] is not None
+        tone_color = _TONE_COLOR.get(d["grade"]["tone"], COOL) if scored else COOL
+        # Panel background + border, with a left accent bracket in the grade tone.
+        c.setFillColor(CARD_BG)
+        c.setStrokeColor(BORDER)
+        c.setLineWidth(0.75)
+        c.roundRect(MARGIN, py, usable, panel_h, 8, stroke=1, fill=1)
+        c.setFillColor(tone_color)
+        c.roundRect(MARGIN + 7, py + 8, 4, panel_h - 16, 2, stroke=0, fill=1)
+        # Dimension label.
+        c.setFont("Helvetica-Bold", 13)
+        c.setFillColor(INK)
+        c.drawString(MARGIN + 28, cy - 5, d["label"])
+        # Score bar: pill-shaped track + tone-colored fill.
+        th = 10
+        by = cy - th / 2
+        c.setFillColor(TRACK)
+        c.roundRect(bar_x, by, bar_w, th, th / 2, stroke=0, fill=1)
+        if d["avg"]:
+            c.setFillColor(tone_color)
+            c.roundRect(bar_x, by, bar_w * min(d["avg"], 100) / 100, th, th / 2, stroke=0, fill=1)
+        # Score number + grade pill.
+        c.setFont("Helvetica-Bold", 20)
+        c.setFillColor(tone_color)
+        c.drawRightString(score_right, cy - 7, f"{d['avg']}" if scored else "n/a")
+        _grade_pill(c, panel_right, cy, d["grade"]["label"], tone_color)
+        top = py - gap
 
 
 def _item_scores_slide(c, data):
-    """Per-item primary content scores table."""
+    """Per-item Content Scores table — one card row per product: name, Overall
+    score + letter grade, then each primary dimension as a color-coded score with a
+    cheap sub-metric (char / bullet / word count) beneath it where one is available."""
     _bg(c, WHITE)
     y = _heading(c, "Content Scores by Item")
-    rows = [[it["title"] or it["item_id"], f"{it['score']}", it["grade"]["label"]]
-            for it in data["readiness"]["items"]]
+    rows = data["readiness"]["items"]
     usable = PAGE_W - 2 * MARGIN
-    _table(c, ["Item", "Score", "Grade"], rows,
-           [usable * 0.64, usable * 0.16, usable * 0.20], MARGIN, y - 6, max_rows=11)
+    x, top = MARGIN, y - 6
+    header_h, row_h, max_rows = 30, 44, 8
+    shown = rows[:max_rows]
+    widths = [usable * f for f in _SCORE_FRACS]
+    xs, acc = [], x
+    for wd in widths:
+        xs.append(acc)
+        acc += wd
+    total_h = header_h + row_h * max(len(shown), 1)
+
+    # Card: white fill + a CARD_BG header band with a rounded top (the lower half is
+    # squared so it meets the rows), then the rounded border is stroked last.
+    c.setFillColor(WHITE)
+    c.roundRect(x, top - total_h, usable, total_h, 10, stroke=0, fill=1)
+    c.setFillColor(CARD_BG)
+    c.roundRect(x, top - header_h, usable, header_h, 10, stroke=0, fill=1)
+    c.rect(x, top - header_h, usable, header_h / 2, stroke=0, fill=1)
+    c.setFont("Helvetica-Bold", 9)
+    c.setFillColor(SLATE)
+    hy = top - header_h + 11
+    for i, (label, xx, wd) in enumerate(zip(_SCORE_COLS, xs, widths)):
+        if i == 0:
+            c.drawString(xx + 14, hy, label)
+        else:
+            c.drawCentredString(xx + wd / 2, hy, label)
+
+    if not shown:
+        c.setFont("Helvetica", 11)
+        c.setFillColor(SLATE)
+        c.drawString(x + 14, top - header_h - 24, "No products scored yet.")
+    else:
+        ry = top - header_h
+        for row in shown:
+            ry -= row_h
+            cy = ry + row_h / 2
+            # Item name (left, ellipsis-truncated so it can't spill into Overall).
+            name = row["title"] or row["item_id"]
+            avail = widths[0] - 24
+            c.setFont("Helvetica-Bold", 11)
+            while name and c.stringWidth(name, "Helvetica-Bold", 11) > avail:
+                name = name[:-1]
+                if c.stringWidth(name + "…", "Helvetica-Bold", 11) <= avail:
+                    name += "…"
+                    break
+            c.setFillColor(INK)
+            c.drawString(xs[0] + 14, cy - 4, name)
+            # Overall score + letter grade, centered as a pair on one line.
+            num, lbl = f"{row['score']}", row["letter"]["label"]
+            nw = c.stringWidth(num, "Helvetica-Bold", 16)
+            lw = c.stringWidth(lbl, "Helvetica-Bold", 11)
+            gx = xs[1] + widths[1] / 2 - (nw + 5 + lw) / 2
+            c.setFont("Helvetica-Bold", 16)
+            c.setFillColor(_TONE_COLOR.get(row["letter"]["tone"], COOL))
+            c.drawString(gx, cy - 6, num)
+            c.setFont("Helvetica-Bold", 11)
+            c.setFillColor(SLATE)
+            c.drawString(gx + nw + 5, cy - 5, lbl)
+            # Dimension cells: score (tone) + optional sub-metric below.
+            for ci, cell in enumerate(row["cells"], start=2):
+                cx = xs[ci] + widths[ci] / 2
+                if cell["score"] is None:
+                    c.setFont("Helvetica-Bold", 13)
+                    c.setFillColor(COOL)
+                    c.drawCentredString(cx, cy - 4, "—")
+                    continue
+                c.setFont("Helvetica-Bold", 13)
+                c.setFillColor(_TONE_COLOR.get(cell["tone"], COOL))
+                if cell["sub"]:
+                    c.drawCentredString(cx, cy + 2, f"{cell['score']}")
+                    c.setFont("Helvetica", 8)
+                    c.setFillColor(COOL)
+                    c.drawCentredString(cx, cy - 12, cell["sub"])
+                else:
+                    c.drawCentredString(cx, cy - 4, f"{cell['score']}")
+            c.setStrokeColor(DIVIDER)
+            c.setLineWidth(0.5)
+            c.line(x + 8, ry, x + usable - 8, ry)
+
+    c.setStrokeColor(BORDER)
+    c.setLineWidth(0.75)
+    c.roundRect(x, top - total_h, usable, total_h, 10, stroke=1, fill=0)
+
+
+def _reviews_bar_chart(c, x, y_bottom, w, h, items):
+    """Vertical bars of each product's review count, colored by the product's star
+    rating (green ≥4.0 / amber ≥3.0 / red below), the count labelled atop each bar,
+    over a light value grid labelled "Number of Reviews". Shows an empty-state note
+    when nothing is rated. Bars follow the same (most-reviewed-first) order as the
+    adjacent By Item table, so a bar and its row line up."""
+    vals = [it.get("review_count") or 0 for it in items]
+    if not items or max(vals, default=0) == 0:
+        c.setFont("Helvetica", 11)
+        c.setFillColor(COOL)
+        c.drawString(x + 6, y_bottom + h / 2, "No review data captured yet.")
+        return
+    n = len(items)
+    peak = max(vals)
+    # A "nice" integer axis: round the ~5-gridline step up to 1/2/2.5/5/10 × its
+    # magnitude, then ceil to a whole number so the labels stay integer review counts.
+    raw = peak / 5 or 1
+    mag = 10 ** math.floor(math.log10(raw))
+    step = math.ceil(next((mag * m for m in (1, 2, 2.5, 5, 10) if mag * m >= raw),
+                          mag * 10))
+    gl = math.ceil(peak / step)
+    axis_max = step * gl
+
+    left_pad, bottom_pad, top_pad = 44, 16, 18
+    plot_x, plot_w = x + left_pad, w - left_pad
+    plot_bottom, plot_h = y_bottom + bottom_pad, h - bottom_pad - top_pad
+    c.setFont("Helvetica", 8)
+    for i in range(gl + 1):
+        val = step * i
+        gy = plot_bottom + plot_h * (val / axis_max)
+        c.setStrokeColor(BORDER)
+        c.setLineWidth(0.5)
+        c.line(plot_x, gy, plot_x + plot_w, gy)
+        c.setFillColor(COOL)
+        c.drawRightString(plot_x - 6, gy - 3, f"{val:,}")
+
+    slot_w = plot_w / n
+    bar_w = min(slot_w * 0.6, 54)
+    for i, it in enumerate(items):
+        cx = plot_x + slot_w * i + slot_w / 2
+        v = it.get("review_count") or 0
+        bh = plot_h * (v / axis_max)
+        c.setFillColor(_TONE_COLOR.get(it.get("tone"), COOL))
+        c.roundRect(cx - bar_w / 2, plot_bottom, bar_w, max(bh, 0.6), 2, stroke=0, fill=1)
+        c.setFont("Helvetica-Bold", 8)
+        c.setFillColor(SLATE)
+        c.drawCentredString(cx, plot_bottom + bh + 4, f"{v:,}")
+
+
+def _ratings_slide(c, data):
+    """Ratings & Reviews Health — Avg Star Rating + Total Reviews KPI cards, a
+    reviews-by-item bar chart (left) and a per-item rating/review table (right).
+    Degrades to a dashes / empty state when no product carries a rating yet."""
+    _bg(c, WHITE)
+    y = _heading(c, "Ratings & Reviews Health")
+    r = data["ratings"]
+    usable = PAGE_W - 2 * MARGIN
+    gap, kpi_h = 18, 120
+    card_w = (usable - gap) / 2
+    _kpi_card(c, MARGIN, y, card_w, kpi_h, "Avg Star Rating", r["avg_card"])
+    _kpi_card(c, MARGIN + card_w + gap, y, card_w, kpi_h, "Total Reviews", r["reviews_card"])
+
+    label_y = y - kpi_h - 28
+    content_top = label_y - 24
+    content_bottom = MARGIN + 4
+    chart_w = usable * 0.52
+    table_x = MARGIN + chart_w + 28
+    table_w = PAGE_W - MARGIN - table_x
+
+    _label(c, "Reviews by Item", MARGIN, label_y, color=COOL)
+    _reviews_bar_chart(c, MARGIN, content_bottom, chart_w, content_top - content_bottom,
+                       r["items"])
+
+    _label(c, "By Item", table_x, label_y, color=COOL)
+    cols = [("Item", 0.56, "left"), ("Rating", 0.22, "right"), ("Reviews", 0.22, "right")]
+    trows = [[(it["title"] or it["item_id"], INK, True),
+              (f"{it['rating']:g}" if it["rating"] is not None else "—", SLATE, False),
+              (f"{it['review_count']:,}" if it["review_count"] is not None else "—",
+               SLATE, False)]
+             for it in r["items"]]
+    _slide_table(c, table_x, content_top, table_w, cols, trows, max_rows=7, row_h=26)
+
+
+def _impact_markup(impact):
+    """Impact label as a Paragraph color tag so the cell reads High=red, Medium=amber,
+    Low=muted — the one place the fixes table departs from its default ink color."""
+    col = _IMPACT_COLOR.get(impact, SLATE)
+    return f'<font color="#{col.hexval()[2:]}"><b>{impact}</b></font>'
 
 
 def _fixes_slide(c, data):
-    """Listing Readiness Priority Fixes table."""
+    """Listing Readiness Priority Fixes table — one row per measured content gap, with
+    a color-coded Impact column and the scorer's own remedy as the action."""
     _bg(c, WHITE)
     y = _heading(c, "Listing Readiness Priority Fixes")
     fixes = data["priority_fixes"]
     usable = PAGE_W - 2 * MARGIN
-    rows = [[f["item"], f["issue"], f["impact"], f["action"]] for f in fixes]
+    rows = [[f["item"], f["issue"], _impact_markup(f["impact"]), f["action"]]
+            for f in fixes]
     if rows:
         _table(c, ["Item", "Issue", "Impact", "Action required"], rows,
-               [usable * 0.24, usable * 0.28, usable * 0.12, usable * 0.36],
-               MARGIN, y - 6, max_rows=11)
+               [usable * 0.23, usable * 0.29, usable * 0.10, usable * 0.38],
+               MARGIN, y - 6, max_rows=13)
     else:
         c.setFont("Helvetica", 12)
         c.setFillColor(SLATE)
@@ -1074,16 +1310,34 @@ def _recs_slide(c, data):
 
 
 def _close_slide(c, meta):
-    """Closing slide."""
+    """Closing slide — a bookend of the cover (same Midnight field, DISCOTECH label,
+    accent tick and brand/period footer), signing off with "That's a wrap." rather than
+    an "Any questions?" prompt."""
     _bg(c, MIDNIGHT)
-    c.setFont("Helvetica-Bold", 44)
+    c.setFillColor(ACCENT)
+    c.rect(MARGIN, PAGE_H - MARGIN - 3, 54, 4, stroke=0, fill=1)
+    _tracked(c, "DISCOTECH", MARGIN, PAGE_H - MARGIN - 34, "Helvetica-Bold", 15,
+             colors.HexColor("#eaeff7"), 2.0)
+
+    c.setFont("Helvetica-Bold", 46)
     c.setFillColor(WHITE)
-    c.drawString(MARGIN, PAGE_H / 2, "Questions?")
-    c.setFont("Helvetica", 13)
+    c.drawString(MARGIN, PAGE_H / 2 + 6, "That's a wrap.")
+    c.setFont("Helvetica", 20)
     c.setFillColor(colors.HexColor("#94a3b8"))
-    c.drawString(MARGIN, PAGE_H / 2 - 30,
-                 f"{meta['brand_name']} · {meta.get('period_label') or 'Current'} · "
-                 f"DISCOtech")
+    c.drawString(MARGIN, PAGE_H / 2 - 28, "Search & content readiness, covered.")
+
+    # Same brand + period footer block as the cover, so the deck opens and closes alike.
+    c.setFillColor(ACCENT)
+    c.rect(MARGIN, MARGIN + 34, 28, 2, stroke=0, fill=1)
+    c.setFont("Helvetica-Bold", 16)
+    c.setFillColor(WHITE)
+    line = meta["brand_name"]
+    if meta.get("period_label"):
+        line += f"  ·  {meta['period_label']}"
+    c.drawString(MARGIN, MARGIN + 10, line)
+    c.setFont("Helvetica", 10)
+    c.setFillColor(colors.HexColor("#64748b"))
+    c.drawString(MARGIN, MARGIN - 8, f"Generated {meta['generated_at']}")
 
 
 def build_business_report_pdf(data: dict) -> bytes:
@@ -1132,6 +1386,12 @@ def build_business_report_pdf(data: dict) -> bytes:
         lambda: _readiness_slide(c, data),
         lambda: _item_scores_slide(c, data),
         lambda: _fixes_slide(c, data),
+    ]
+    sec += 1
+    slides += [
+        lambda s=sec: _section_slide(c, f"{s:02d}", "Ratings & Reviews",
+                                     "Star ratings and review volume by product"),
+        lambda: _ratings_slide(c, data),
     ]
     sec += 1
     slides += [
