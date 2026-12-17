@@ -57,6 +57,7 @@ import json
 import logging
 import os
 import random
+import shutil
 import sqlite3
 from datetime import date, timedelta
 
@@ -101,6 +102,10 @@ SHOWCASE_BRANDS = (
         "ci_keywords": ["hot sauce", "pepper sauce", "louisiana hot sauce"],
         "competitors": ["Cholula", "Frank's RedHot", "Louisiana"],
         "ads": True,
+        # Bundled brand image (app/demo_assets/) installed into the product-image cache
+        # at seed time, so the report's brand-placement slide has an image on the demo
+        # site where there's no live scrape.
+        "brand_image": "tabasco.jpg",
         "facts": {"price": 3.98, "rating": 4.8, "reviews0": 5200, "images": 6, "video": True},
     },
     {
@@ -433,7 +438,36 @@ def _insert_item(conn: sqlite3.Connection, user_id: int, spec: dict, demo: bool,
         (user_id, spec["brand"], url, item_id, _dedupe_key(url, item_id),
          spec["title"], 1 if tracked else 0, 1 if demo else 0),
     )
+    _install_brand_image(spec, item_id)
     return int(cur.lastrowid)
+
+
+_ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo_assets")
+
+
+def _install_brand_image(spec: dict, item_id: str | None) -> None:
+    """Copy a spec's bundled brand image into the product-image cache so the report's
+    brand-placement slide has an image on the demo site, where there's no live scrape.
+
+    A no-op unless the spec declares ``brand_image`` and the item has a digit id the
+    cache accepts; any copy failure is logged and swallowed so seeding still completes.
+    """
+    from app import ci_images
+
+    asset = spec.get("brand_image")
+    if not asset:
+        return
+    src = os.path.join(_ASSET_DIR, asset)
+    dst = ci_images.product_image_path(item_id)
+    if not dst or not os.path.exists(src):
+        logger.warning("Demo brand image not installed (asset=%s item_id=%s)", asset, item_id)
+        return
+    try:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(src, dst)
+        logger.info("Installed demo brand image %s -> %s", asset, dst)
+    except OSError:
+        logger.warning("Failed to install demo brand image %s", asset, exc_info=True)
 
 
 def _insert_keywords(conn: sqlite3.Connection, user_id: int, item_pk: int,
