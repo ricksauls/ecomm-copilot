@@ -492,11 +492,16 @@ def _seed_facts_and_scores(conn: sqlite3.Connection, user_id: int, item_pk: int,
     fact_rows, score_rows = [], []
     for i, day in enumerate(weekly):
         f = i / (n - 1) if n > 1 else 1.0
-        # Reviews accrue over time; price/rating jitter lightly for realism.
+        # Reviews accrue over time; price jitters lightly for realism. Rating drifts
+        # smoothly up toward its target as reviews accumulate (starts ~0.4★ lower), so
+        # the report's Avg Star Rating trend reads as gentle real movement rather than
+        # a flat line — no jitter, which on a 1-decimal scale just reads as noise.
+        # Clamped to a valid 0–5 and rounded to one decimal.
         reviews = facts["reviews0"] + round(facts["reviews0"] * 0.25 * f)
         price = round(facts["price"] + rng.uniform(-0.2, 0.2), 2)
+        rating = round(min(5.0, max(0.0, facts["rating"] - 0.4 * (1 - f))), 1)
         fact_rows.append((item_pk, user_id, item_id, day.isoformat(), price,
-                          f"${price:.2f}", 1, facts["rating"], reviews,
+                          f"${price:.2f}", 1, rating, reviews,
                           facts["images"], 1 if facts["video"] else 0, spec["title"]))
         overall = _readiness_overall(spec["role"], f)
         # Midday timestamp so created_at ordering is stable within the day.

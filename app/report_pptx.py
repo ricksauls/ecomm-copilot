@@ -20,6 +20,7 @@ from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
 from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+from pptx.oxml.ns import qn
 from pptx.util import Inches, Pt
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,11 @@ PALE = RGBColor(0xEA, 0xEF, 0xF7)
 GREEN = RGBColor(0x16, 0xA3, 0x4A)
 RED = RGBColor(0xFF, 0x3B, 0x30)
 AMBER = RGBColor(0xD9, 0x77, 0x06)
+
+# A tracked product averaging within the top-10 page-1 slots reads as strong (green);
+# weaker than that is flagged amber on the Search Rank slide's Tracked Products table.
+RANK_STRONG_MAX = 10
+GOLD = RGBColor(0xF5, 0xB3, 0x01)   # YOUR BRAND badge on the brand-placement grid
 GREEN_BG = RGBColor(0xE9, 0xF7, 0xEF)
 AMBER_BG = RGBColor(0xFD, 0xF4, 0xE3)
 
@@ -132,17 +138,19 @@ def _heading(slide, title, sub=None):
 def _bullets(slide, x, y, w, h, title, color, bg, bullets):
     """A titled box of bullet lines (Wins / Attention)."""
     _rect(slide, x, y, w, h, fill=bg)
-    _text(slide, x + 0.22, y + 0.18, w - 0.44, 0.3, title, 11, color, bold=True)
-    box = slide.shapes.add_textbox(Inches(x + 0.22), Inches(y + 0.52),
-                                   Inches(w - 0.44), Inches(h - 0.7))
+    # Box title + bullet type ~20% above the old 11/10.5pt so the lists read at a
+    # glance; the slide heading is unchanged.
+    _text(slide, x + 0.22, y + 0.18, w - 0.44, 0.3, title, 13, color, bold=True)
+    box = slide.shapes.add_textbox(Inches(x + 0.22), Inches(y + 0.56),
+                                   Inches(w - 0.44), Inches(h - 0.74))
     tf = box.text_frame
     tf.word_wrap = True
     for i, b in enumerate(bullets):
         p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-        p.space_after = Pt(5)
+        p.space_after = Pt(6)
         run = p.add_run()
         run.text = f"•  {b}"
-        run.font.size = Pt(10.5)
+        run.font.size = Pt(12.5)
         run.font.name = FONT
         run.font.color.rgb = INK
 
@@ -157,7 +165,7 @@ def _title_slide(prs, meta):
     _text(s, MARGIN, PAGE_H / 2 - 0.9, 11, 1.0, "Performance Report", 46, WHITE, bold=True)
     _text(s, MARGIN, PAGE_H / 2 + 0.1, 11, 0.5, "Search & Content Readiness", 20, COOL)
     _rect(s, MARGIN, PAGE_H - MARGIN - 0.9, 0.4, 0.03, fill=ACCENT)
-    line = meta["brand_label"]
+    line = meta["brand_name"]
     if meta.get("period_label"):
         line += f"  ·  {meta['period_label']}"
     _text(s, MARGIN, PAGE_H - MARGIN - 0.75, 11, 0.4, line, 16, WHITE, bold=True)
@@ -176,12 +184,14 @@ def _agenda_slide(prs, has_data):
                  "Primary content quality, scored per product"))
     rows.append((f"{len(rows) + 1:02d}", "Action Plan",
                  "Prioritized recommendations and next steps"))
+    # Row type ~20% larger than the headline agenda default (the slide heading is
+    # unchanged), with the row pitch grown in step to keep its breathing room.
     y = 2.0
     for num, title, desc in rows:
-        _text(s, MARGIN, y, 0.8, 0.5, num, 22, ACCENT, bold=True)
-        _text(s, MARGIN + 0.75, y, 9, 0.35, title, 17, INK, bold=True)
-        _text(s, MARGIN + 0.75, y + 0.32, 9, 0.3, desc, 11, SLATE)
-        y += 0.92
+        _text(s, MARGIN, y, 0.9, 0.5, num, 26, ACCENT, bold=True)
+        _text(s, MARGIN + 0.82, y, 9, 0.4, title, 20, INK, bold=True)
+        _text(s, MARGIN + 0.82, y + 0.37, 9, 0.3, desc, 13, SLATE)
+        y += 1.02
 
 
 def _kpi_card(s, x, y, w, h, label, card):
@@ -196,23 +206,103 @@ def _kpi_card(s, x, y, w, h, label, card):
     _text(s, x + 0.22, y + h - 0.42, w - 0.4, 0.3, card.get("caption", ""), 9, SLATE)
 
 
+def _reverse_value_axis(chart):
+    """Flip a chart's value axis so a smaller number sits higher — used for rank,
+    where a better position is a lower number. python-pptx has no high-level toggle,
+    so we set the ``c:orientation`` on the axis scaling directly."""
+    scaling = chart.value_axis._element.find(qn("c:scaling"))
+    orientation = scaling.find(qn("c:orientation"))
+    if orientation is None:
+        orientation = scaling.makeelement(qn("c:orientation"), {})
+        scaling.insert(0, orientation)
+    orientation.set("val", "maxMin")
+
+
+def _line_chart(s, x, y, w, h, labels, name, values, color, *,
+                reverse_y=False, number_format=None):
+    """A native (fully editable in PowerPoint) line chart of one trend series.
+
+    Drawn as line-with-markers in the brand blue over major gridlines, matching the
+    on-screen trend charts; ``reverse_y`` flips the axis for rank, and
+    ``number_format`` (e.g. ``'0"%"'``) labels the value axis. The caller guards the
+    two-point minimum — a thinner series just isn't drawn."""
+    cd = CategoryChartData()
+    cd.categories = labels
+    cd.add_series(name, tuple(values))
+    gf = s.shapes.add_chart(XL_CHART_TYPE.LINE_MARKERS, Inches(x), Inches(y),
+                            Inches(w), Inches(h), cd)
+    chart = gf.chart
+    chart.has_title = False
+    chart.has_legend = False
+    ser = chart.plots[0].series[0]
+    ser.smooth = False
+    ser.format.line.color.rgb = color
+    ser.format.line.width = Pt(1.75)
+    va = chart.value_axis
+    va.has_major_gridlines = True
+    va.tick_labels.font.size = Pt(9)
+    va.tick_labels.font.color.rgb = SLATE
+    if number_format:
+        va.tick_labels.number_format = number_format
+        va.tick_labels.number_format_is_linked = False
+    if reverse_y:
+        _reverse_value_axis(chart)
+    ca = chart.category_axis
+    ca.tick_labels.font.size = Pt(9)
+    ca.tick_labels.font.color.rgb = SLATE
+    return chart
+
+
+def _driver_panel(s, x, top, w, card_h, title, tiles, trend, *,
+                  number_format=None):
+    """One Summary group: a bordered container with its KPI tile(s) across the top
+    and the headline metric's trend line beneath — Discovery (2 tiles) or Conversion
+    (1 tile). Mirrors the PDF Summary slide's two-panel layout."""
+    pad = 0.22
+    _rect(s, x, top, w, card_h, fill=WHITE, line=BORDER)
+    _label(s, x + pad, top + 0.16, title, color=ACCENT, size=10, w=w - 2 * pad)
+    inner_w = w - 2 * pad
+    tile_y = top + 0.52
+    tile_h = 1.5
+    if len(tiles) == 2:
+        tw = (inner_w - 0.2) / 2
+        _kpi_card(s, x + pad, tile_y, tw, tile_h, tiles[0][0], tiles[0][1])
+        _kpi_card(s, x + pad + tw + 0.2, tile_y, tw, tile_h, tiles[1][0], tiles[1][1])
+    else:
+        _kpi_card(s, x + pad, tile_y, inner_w, tile_h, tiles[0][0], tiles[0][1])
+    chart_y = tile_y + tile_h + 0.12
+    chart_h = (top + card_h) - chart_y - 0.15
+    if len(trend["values"]) >= 2:
+        _line_chart(s, x + pad, chart_y, inner_w, chart_h, trend["dates"],
+                    title, trend["values"], ACCENT, number_format=number_format)
+
+
 def _summary_slide(prs, data):
+    """Summary — Discovery Drivers (Avg Rank + Share KPIs) and Conversion Drivers
+    (Content Readiness + Reviews & Ratings KPIs). The PPTX charts are native and
+    editable; each panel plots its primary metric's trend (Share, Readiness) as a
+    single-series line — the second KPI rides in its tile, since a shared native axis
+    would squash the mismatched scale (rank, star rating). The PDF deck overlays the
+    second series on a secondary axis."""
     s = _slide(prs)
     _fill_bg(s, WHITE)
     _heading(s, "Summary", "Overall KPI health")
     cards = data["cards"]
     usable = PAGE_W - 2 * MARGIN
-    group_gap, gap, card_h = 0.5, 0.25, 2.0
-    disc_w = (usable - group_gap) * 0.62
-    conv_w = (usable - group_gap) * 0.38
-    top = 2.0
-    _label(s, MARGIN, top - 0.28, "Discovery Drivers", color=ACCENT, size=9)
-    _label(s, MARGIN + disc_w + group_gap, top - 0.28, "Conversion Drivers", color=ACCENT, size=9)
-    cw = (disc_w - gap) / 2
-    _kpi_card(s, MARGIN, top, cw, card_h, "Avg Search Rank", cards["avg_rank"])
-    _kpi_card(s, MARGIN + cw + gap, top, cw, card_h, "Share of Page 1", cards["shelf_share"])
-    _kpi_card(s, MARGIN + disc_w + group_gap, top, conv_w, card_h,
-              "Content Readiness", cards["content_readiness"])
+    group_gap = 0.4
+    disc_w = (usable - group_gap) / 2      # equal-width Discovery / Conversion panels
+    conv_w = usable - group_gap - disc_w
+    top = 1.75
+    card_h = PAGE_H - top - MARGIN
+    _driver_panel(s, MARGIN, top, disc_w, card_h, "Discovery Drivers",
+                  [("Avg Search Rank", cards["avg_rank"]),
+                   ("Share of Page 1", cards["shelf_share"])],
+                  cards["shelf_share"]["trend"], number_format='0"%"')
+    _driver_panel(s, MARGIN + disc_w + group_gap, top, conv_w, card_h,
+                  "Conversion Drivers",
+                  [("Content Readiness", cards["content_readiness"]),
+                   ("Reviews & Ratings", cards["reviews_ratings"])],
+                  cards["content_readiness"]["trend"])
 
 
 def _highlights_slide(prs, data):
@@ -237,11 +327,17 @@ def _section_slide(prs, num, title, desc):
         _text(s, MARGIN, PAGE_H / 2 + 0.3, 11, 0.4, desc, 13, COOL)
 
 
-def _table(slide, x, y, w, header, rows, col_fracs, *, max_rows=12):
-    """A compact data table, top-anchored at (x, y)."""
+def _table(slide, x, y, w, header, rows, col_fracs, *, max_rows=12, row_h=0.3,
+           right_cols=()):
+    """A compact data table, top-anchored at (x, y).
+
+    A cell is either a plain string (rendered in the default color — INK for the first
+    column, SLATE otherwise) or a ``(text, color, bold)`` tuple for per-cell styling
+    (used by the Search Rank slide to color-code each product's avg rank). ``row_h``
+    (inches) is set by the caller so a longer list still fits its panel, and
+    ``right_cols`` right-aligns the named column indices (header included)."""
     rows = rows[:max_rows]
     nrows = len(rows) + 1
-    row_h = 0.3
     gf = slide.shapes.add_table(nrows, len(header), Inches(x), Inches(y),
                                 Inches(w), Inches(row_h * nrows))
     tbl = gf.table
@@ -252,12 +348,18 @@ def _table(slide, x, y, w, header, rows, col_fracs, *, max_rows=12):
     for ci, htext in enumerate(header):
         cell = tbl.cell(0, ci)
         _fill_cell(cell, CARD_BG)
-        _cell_text(cell, htext, 8.5, SLATE, bold=True)
+        _cell_text(cell, htext, 8.5, SLATE, bold=True,
+                   align=PP_ALIGN.RIGHT if ci in right_cols else PP_ALIGN.LEFT)
     for ri, row in enumerate(rows, start=1):
         for ci, val in enumerate(row):
             cell = tbl.cell(ri, ci)
             _fill_cell(cell, WHITE)
-            _cell_text(cell, str(val), 9, INK if ci == 0 else SLATE)
+            if isinstance(val, tuple):
+                text, color, bold = val
+            else:
+                text, color, bold = val, (INK if ci == 0 else SLATE), False
+            _cell_text(cell, str(text), 9, color, bold=bold,
+                       align=PP_ALIGN.RIGHT if ci in right_cols else PP_ALIGN.LEFT)
     return gf
 
 
@@ -269,9 +371,10 @@ def _fill_cell(cell, color):
     cell.vertical_anchor = MSO_ANCHOR.MIDDLE
 
 
-def _cell_text(cell, text, size, color, *, bold=False):
+def _cell_text(cell, text, size, color, *, bold=False, align=PP_ALIGN.LEFT):
     cell.text = ""
     p = cell.text_frame.paragraphs[0]
+    p.alignment = align
     run = p.add_run()
     run.text = text
     run.font.size = Pt(size)
@@ -280,39 +383,184 @@ def _cell_text(cell, text, size, color, *, bold=False):
     run.font.color.rgb = color
 
 
+def _trend_band(s, data, card_key, title, y, *, reverse_y, number_format):
+    """A full-width trend chart below the heading on the rank / shelf slides; returns
+    the y the rest of the slide flows from (unchanged when history is too thin)."""
+    trend = data["cards"][card_key]["trend"]
+    if len(trend["values"]) < 2:
+        return y
+    _label(s, MARGIN, y, title, color=ACCENT, size=9, w=PAGE_W - 2 * MARGIN)
+    chart_y = y + 0.22
+    _line_chart(s, MARGIN, chart_y, PAGE_W - 2 * MARGIN, 2.0, trend["dates"],
+                title, trend["values"], ACCENT, reverse_y=reverse_y,
+                number_format=number_format)
+    return chart_y + 2.0 + 0.2
+
+
 def _rank_slide(prs, data):
+    """Search Rank — mirrors the on-screen Performance view: an Average Search Rank
+    KPI card + inverted trend chart across the top, then Tracked Products (per-SKU
+    avg rank, color-coded) and Tracked Keywords tables below. Tables stay native and
+    editable in PowerPoint."""
     s = _slide(prs)
     _fill_bg(s, WHITE)
     y = _heading(s, "Search Rank", "Average page-1 position across tracked keywords")
     disc = data["discovery"]
-    rows = [[r["brand_name"], r.get("type", ""),
-             f"#{r['avg_position']}" if r.get("avg_position") is not None else "—"]
-            for r in disc["avg_ranks"]]
-    _table(s, MARGIN, y, PAGE_W - 2 * MARGIN, ["Brand", "Type", "Avg rank"], rows,
-           [0.5, 0.25, 0.25], max_rows=11)
+    card = data["cards"]["avg_rank"]
+    usable = PAGE_W - 2 * MARGIN
+    top = y
+    row1_h = 2.15
+    gap = 0.3
+    kpi_w = usable * 0.25
+    trend_w = usable - kpi_w - gap
+
+    # ── KPI card (top-left) — the headline, matching the Summary slide's figure.
+    _rect(s, MARGIN, top, kpi_w, row1_h, fill=CARD_BG, line=BORDER)
+    _text(s, MARGIN + 0.25, top + 0.24, kpi_w - 0.5, 0.35, "Average Search Rank", 13, SLATE)
+    val = card["value"] if card["available"] else "—"
+    _text(s, MARGIN + 0.22, top + 0.66, kpi_w - 0.44, 1.0, val, 44,
+          INK if card["available"] else COOL, bold=True)
+    delta = card.get("delta") or {}
+    if delta.get("display"):
+        _text(s, MARGIN + 0.25, top + 1.62, kpi_w - 0.5, 0.35, delta["display"], 14,
+              _TONE.get(delta.get("dir"), COOL), bold=True)
+
+    # ── Trend chart (top-right).
+    tx = MARGIN + kpi_w + gap
+    _rect(s, tx, top, trend_w, row1_h, fill=CARD_BG, line=BORDER)
+    _text(s, tx + 0.25, top + 0.2, trend_w - 0.5, 0.35, "Search Rank Trend", 13, INK, bold=True)
+    tr = card["trend"]
+    if len(tr["values"]) >= 2:
+        _line_chart(s, tx + 0.2, top + 0.64, trend_w - 0.4, row1_h - 0.82, tr["dates"],
+                    "Search Rank Trend", tr["values"], ACCENT, reverse_y=True)
+
+    # ── Tracked Products + Tracked Keywords (bottom row).
+    row2_top = top + row1_h + 0.3
+    row2_h = PAGE_H - MARGIN - row2_top
+    tbl_gap = 0.3
+    tbl_w = (usable - tbl_gap) / 2
+
+    prod_rows = []
+    for i, p in enumerate(disc.get("tracked_products", []), 1):
+        if p["avg_rank"] is None:
+            rank_cell = ("—", COOL, False)
+        else:
+            rank_cell = (f"{p['avg_rank']:g}",
+                         GREEN if p["avg_rank"] <= RANK_STRONG_MAX else AMBER, True)
+        prod_rows.append([(str(i), SLATE, False), (p["name"], INK, True), rank_cell])
+    prod_rows = prod_rows or [[("—", COOL, False), ("No tracked products", COOL, False),
+                               ("", COOL, False)]]
+    kw_rows = [[(str(i), SLATE, False), (k, INK, False)]
+               for i, k in enumerate(disc.get("tracked_keywords", []), 1)]
+    kw_rows = kw_rows or [[("—", COOL, False), ("No tracked keywords", COOL, False)]]
+
+    # One row height for both tables, sized so the taller list still fits its panel.
+    body_top = row2_top + 0.6
+    avail_h = (row2_top + row2_h) - body_top - 0.12
+    n_rows = min(max(len(prod_rows), len(kw_rows)), 14) + 1  # + header
+    row_h = min(0.3, max(0.26, avail_h / n_rows))
+
+    _rect(s, MARGIN, row2_top, tbl_w, row2_h, fill=WHITE, line=BORDER)
+    _text(s, MARGIN + 0.25, row2_top + 0.18, tbl_w - 0.5, 0.35, "Tracked Products", 13, INK, bold=True)
+    _table(s, MARGIN + 0.2, body_top, tbl_w - 0.4, ["#", "Product", "Avg Rank"], prod_rows,
+           [0.1, 0.68, 0.22], max_rows=14, row_h=row_h, right_cols={2})
+
+    kx = MARGIN + tbl_w + tbl_gap
+    _rect(s, kx, row2_top, tbl_w, row2_h, fill=WHITE, line=BORDER)
+    _text(s, kx + 0.25, row2_top + 0.18, tbl_w - 0.5, 0.35, "Tracked Keywords", 13, INK, bold=True)
+    _table(s, kx + 0.2, body_top, tbl_w - 0.4, ["#", "Keyword"], kw_rows,
+           [0.1, 0.9], max_rows=14, row_h=row_h)
+
+
+def _brand_rank_slide(prs, data):
+    """Average Search Rank Of Brand — a 48-slot page-1 placement grid with YOUR BRAND
+    marked at the brand's average rank, beside a left column of title + brand image.
+    Cells are native shapes so the slide stays fully editable in PowerPoint."""
+    s = _slide(prs)
+    _fill_bg(s, WHITE)
+    card = data["cards"]["avg_rank"]
+    meta = data["meta"]
+    usable = PAGE_W - 2 * MARGIN
+    left_w = usable * 0.30
+    gap = 0.4
+
+    # ── Left column: title, subtitle, brand image (or a lettered placeholder).
+    _text(s, MARGIN, MARGIN, left_w, 1.6, "Average Search Rank Of Brand", 28, ACCENT, bold=True)
+    _text(s, MARGIN, MARGIN + 1.7, left_w, 0.8,
+          "Placement across all item-keyword combinations (organic + paid)", 12.5, SLATE)
+    img_top = MARGIN + 2.7
+    side = min(left_w, PAGE_H - MARGIN - img_top)
+    img_path = meta.get("brand_image")
+    placed = False
+    if img_path:
+        try:  # a corrupt/unsupported cache file must not sink the whole deck
+            s.shapes.add_picture(img_path, Inches(MARGIN), Inches(img_top), height=Inches(side))
+            placed = True
+        except Exception:  # degrade to the placeholder on any image error, never crash
+            logger.warning("Brand image failed to render: %s", img_path, exc_info=True)
+    if not placed:
+        _rect(s, MARGIN, img_top, side, side, fill=CARD_BG, line=BORDER)
+        letter = (meta.get("brand_name") or "?").strip()[:1].upper()
+        _text(s, MARGIN, img_top, side, side, letter, min(110, side * 36), ACCENT,
+              bold=True, align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
+
+    # ── Right column: the 4×12 placement grid.
+    gx = MARGIN + left_w + gap
+    gw = usable - left_w - gap
+    gh = PAGE_H - 2 * MARGIN
+    cols, rows, cgap = 4, 12, 0.08
+    cw = (gw - (cols - 1) * cgap) / cols
+    ch = (gh - (rows - 1) * cgap) / rows
+    pos = None
+    if card["available"]:
+        try:
+            pos = max(1, min(48, int(float(card["value"]) + 0.5)))
+        except (TypeError, ValueError):
+            pos = None
+    for p in range(1, 49):
+        col, row = (p - 1) % cols, (p - 1) // cols
+        cx = gx + col * (cw + cgap)
+        cy = MARGIN + row * (ch + cgap)
+        if p == pos:
+            _rect(s, cx, cy, cw, ch, fill=ACCENT, line=ACCENT)
+            _text(s, cx + 0.14, cy, cw * 0.58, ch, "YOUR BRAND", 9, WHITE, bold=True,
+                  anchor=MSO_ANCHOR.MIDDLE)
+            bw, bh = 0.52, 0.26
+            bx, by = cx + cw - 0.14 - bw, cy + (ch - bh) / 2
+            _rect(s, bx, by, bw, bh, fill=GOLD, line=GOLD)
+            _text(s, bx, by, bw, bh, card["value"], 9, INK, bold=True,
+                  align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
+        else:
+            _rect(s, cx, cy, cw, ch, fill=CARD_BG, line=BORDER)
+            _text(s, cx, cy, cw, ch, str(p), 10, SLATE, align=PP_ALIGN.CENTER,
+                  anchor=MSO_ANCHOR.MIDDLE)
 
 
 def _shelf_slide(prs, data):
     s = _slide(prs)
     _fill_bg(s, WHITE)
     y = _heading(s, "Share of Digital Shelf", "Your page-1 slots vs. the whole shelf")
+    # Share of Page 1 Trend across the window.
+    y = _trend_band(s, data, "shelf_share", "Share of Page 1 Trend", y,
+                    reverse_y=False, number_format='0"%"')
     disc = data["discovery"]
     usable = PAGE_W - 2 * MARGIN
     left_w = usable * 0.52
     rows = [[r["brand_name"], f"{r['organic_share']}%", f"{r['sponsored_share']}%",
              f"{r['total_share']}%"] for r in disc["sos_rows"]]
     _table(s, MARGIN, y, left_w, ["Brand", "Organic", "Sponsored", "Total"], rows,
-           [0.4, 0.2, 0.2, 0.2], max_rows=10)
+           [0.4, 0.2, 0.2, 0.2], max_rows=6)
     # Native stacked-column chart of organic + sponsored share per brand.
     sos = disc["sos_rows"]
     if sos:
+        col_h = min(3.0, PAGE_H - y - MARGIN)
         cd = CategoryChartData()
         cd.categories = [r["brand_name"] for r in sos]
         cd.add_series("Organic", tuple(r["organic_share"] for r in sos))
         cd.add_series("Sponsored", tuple(r["sponsored_share"] for r in sos))
         cx = MARGIN + left_w + 0.3
         gf = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_STACKED, Inches(cx), Inches(y),
-                                Inches(usable - left_w - 0.3), Inches(3.6), cd)
+                                Inches(usable - left_w - 0.3), Inches(col_h), cd)
         chart = gf.chart
         chart.has_title = False
         chart.has_legend = True
@@ -348,10 +596,12 @@ def _mix_slide(prs, data):
 def _callout(slide, x, y, w, tone, headline, body):
     """An insight callout (accent bar + headline + body). Returns height used (in)."""
     color = _TONE.get(tone, ACCENT)
-    _rect(slide, x, y, 0.05, 0.95, fill=color)
-    _text(slide, x + 0.18, y, w - 0.3, 0.3, headline, 11.5, color, bold=True)
-    _text(slide, x + 0.18, y + 0.3, w - 0.3, 0.7, body, 10, INK)
-    return 1.1
+    # Headline + body ~20% above the old 11.5/10pt (heading unchanged); the bar and
+    # the returned row height grow in step to keep each callout's breathing room.
+    _rect(slide, x, y, 0.05, 1.05, fill=color)
+    _text(slide, x + 0.18, y, w - 0.3, 0.3, headline, 14, color, bold=True)
+    _text(slide, x + 0.18, y + 0.34, w - 0.3, 0.7, body, 12, INK)
+    return 1.25
 
 
 def _insights_slide(prs, data):
@@ -427,11 +677,13 @@ def _recs_slide(prs, data):
     usable = PAGE_W - 2 * MARGIN
     for rec in data["recommendations"]:
         color = _IMPACT.get(rec["priority"], SLATE)
-        _rect(s, MARGIN, y, 0.75, 0.22, fill=color)
-        _text(s, MARGIN + 0.1, y + 0.02, 0.6, 0.2, rec["priority"].upper(), 8, WHITE, bold=True)
-        _text(s, MARGIN + 0.9, y - 0.02, usable - 0.9, 0.3, rec["title"], 13, INK, bold=True)
-        _text(s, MARGIN + 0.9, y + 0.28, usable - 0.9, 0.7, rec["body"], 10, SLATE)
-        y += 1.05
+        # Priority pill grown to fit the larger label; title + body ~20% above the old
+        # 13/10pt so each recommendation reads clearly. Heading is unchanged.
+        _rect(s, MARGIN, y, 0.85, 0.26, fill=color)
+        _text(s, MARGIN + 0.12, y + 0.03, 0.7, 0.2, rec["priority"].upper(), 10, WHITE, bold=True)
+        _text(s, MARGIN + 1.0, y - 0.02, usable - 1.0, 0.3, rec["title"], 16, INK, bold=True)
+        _text(s, MARGIN + 1.0, y + 0.33, usable - 1.0, 0.7, rec["body"], 12, SLATE)
+        y += 1.2
         if y > PAGE_H - MARGIN:
             break
 
@@ -441,7 +693,7 @@ def _close_slide(prs, meta):
     _fill_bg(s, MIDNIGHT)
     _text(s, MARGIN, PAGE_H / 2 - 0.5, 11, 0.9, "Questions?", 44, WHITE, bold=True)
     _text(s, MARGIN, PAGE_H / 2 + 0.4, 11, 0.4,
-          f"{meta['brand_label']} · {meta.get('period_label') or 'Current'} · DISCOtech",
+          f"{meta['brand_name']} · {meta.get('period_label') or 'Current'} · DISCOtech",
           13, COOL)
 
 
@@ -467,6 +719,7 @@ def build_business_report_pptx(data: dict) -> bytes:
         _section_slide(prs, f"{sec:02d}", "Product Discovery",
                        "Search ranking and share of digital shelf")
         _rank_slide(prs, data)
+        _brand_rank_slide(prs, data)
         _shelf_slide(prs, data)
         _mix_slide(prs, data)
         _insights_slide(prs, data)

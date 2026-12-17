@@ -11,10 +11,11 @@ import io
 import json
 import os
 import zipfile
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app import ci_analysis, ci_config, ci_jobs, jobs, report, report_store
+from app import ci_analysis, ci_config, ci_jobs, jobs, report, report_store, tracking
 from app.db import get_db
 from app.users import create_local_user
 
@@ -124,6 +125,13 @@ def test_assemble_no_data(app):
         data = report.assemble_business_report(db, uid, ci_config.get_group(db, gid, uid), "wow")
         assert data["meta"]["has_data"] is False
         assert all(not c["available"] for c in data["cards"].values())
+        # Every KPI card still carries a (empty) trend, so a data-thin report draws
+        # the number alone and the chart helpers fall back cleanly.
+        for key in ("avg_rank", "shelf_share", "content_readiness", "reviews_ratings"):
+            tr = data["cards"][key]["trend"]
+            assert tr["values"] == [] and tr["dates"] == [] and "unit" in tr
+        # Reviews & Ratings is a dash until a tracked product has a captured rating.
+        assert data["cards"]["reviews_ratings"]["available"] is False
         assert data["readiness"]["available"] is False
         # Always builds a sensible fallback rather than empty lists.
         assert data["highlights"]["wins"] and data["highlights"]["attention"]
@@ -149,6 +157,40 @@ def test_assemble_populated(app):
         assert any(r["priority"] == "High" for r in data["recommendations"])
         # "pepper sauce" has no mine ranking → flagged as a no-rank keyword.
         assert "pepper sauce" in data["discovery"]["no_rank_keywords"]
+        # Each card carries a trend series aligned to its own period axis. The rank
+        # fixture spans the current + prior period, so its line is drawable (2 pts);
+        # every value is numeric and dates line up 1:1 with values.
+        rank_tr = data["cards"]["avg_rank"]["trend"]
+        assert rank_tr["unit"] == "rank"
+        assert len(rank_tr["values"]) == len(rank_tr["dates"]) >= 2
+        assert all(isinstance(v, (int, float)) for v in rank_tr["values"])
+        for key, unit in (("shelf_share", "share"), ("content_readiness", "score")):
+            tr = data["cards"][key]["trend"]
+            assert tr["unit"] == unit
+            assert len(tr["values"]) == len(tr["dates"])
+
+
+def test_meta_brand_name_prefers_mine_brand(app):
+    with app.app_context():
+        db = get_db()
+        uid = create_local_user("bn@example.com", "password123")
+        # A group named by category, tracking a differently-named brand: the deck's
+        # identity (cover, close, doc title) should read the brand, not the category.
+        gid = ci_config.create_group(db, uid, "Sunscreen", mode="monitoring")
+        ci_config.add_brand(db, gid, uid, "Hawaiian Tropic", "mine")
+        ci_config.add_brand(db, gid, uid, "Banana Boat", "competitor")
+        db.commit()
+        meta = report.assemble_business_report(
+            db, uid, ci_config.get_group(db, gid, uid), "wow")["meta"]
+        assert meta["brand_label"] == "Sunscreen"       # group/category name (internal)
+        assert meta["brand_name"] == "Hawaiian Tropic"  # the brand (deck identity)
+
+        # A group with no own brand falls back to the group name — never blank.
+        gid2 = ci_config.create_group(db, uid, "Empty Cat", mode="monitoring")
+        db.commit()
+        meta2 = report.assemble_business_report(
+            db, uid, ci_config.get_group(db, gid2, uid), "wow")["meta"]
+        assert meta2["brand_name"] == "Empty Cat"
 
 
 # ── Renderers ────────────────────────────────────────────────────────────────
@@ -185,6 +227,182 @@ def test_pptx_builds(app):
     assert zipfile.is_zipfile(io.BytesIO(pptx))
     with zipfile.ZipFile(io.BytesIO(pptx)) as z:
         assert "ppt/presentation.xml" in z.namelist()
+
+
+# ── Trend charts ─────────────────────────────────────────────────────────────
+
+def test_trend_line_chart_draws_or_falls_back():
+    """The reportlab helper returns a real Drawing once there are two points to join,
+    and an empty Spacer (not an error) when history is too thin to plot a line."""
+    from reportlab.graphics.shapes import Drawing
+    from reportlab.platypus import Spacer
+
+    from app.pdf_export import trend_line_chart
+    drawn = trend_line_chart([12, 10, 9, 7], ["w1", "w2", "w3", "w4"], invert=True)
+    assert isinstance(drawn, Drawing)
+    # A dual-axis chart (share + rank overlay) is still one Drawing.
+    dual = trend_line_chart([4.5, 5.0, 6.0], ["w1", "w2", "w3"], unit="%",
+                            right_values=[12, 10, 9], right_invert=True)
+    assert isinstance(dual, Drawing)
+    # One point (or none) can't form a line → graceful empty spacer.
+    assert isinstance(trend_line_chart([80], ["w1"]), Spacer)
+    assert isinstance(trend_line_chart([], []), Spacer)
+
+
+def test_pptx_rank_trend_axis_is_reversed(app):
+    """The PPTX Search Rank trend must flip its value axis (a better rank sits
+    higher), so the native chart reads like the rest of the deck."""
+    from pptx import Presentation
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.oxml.ns import qn
+
+    from app.report_pptx import build_business_report_pptx
+    pptx = build_business_report_pptx(_data(app, email="rpax@example.com"))
+    prs = Presentation(io.BytesIO(pptx))
+    line_axes = []
+    for slide in prs.slides:
+        for shape in slide.shapes:
+            if not shape.has_chart:
+                continue
+            chart = shape.chart
+            if chart.chart_type == XL_CHART_TYPE.LINE_MARKERS:
+                scaling = chart.value_axis._element.find(qn("c:scaling"))
+                orient = scaling.find(qn("c:orientation"))
+                line_axes.append(orient is not None and orient.get("val") == "maxMin")
+    # At least one line chart (the rank trend) is reversed; the share/readiness
+    # trends keep the normal orientation.
+    assert any(line_axes) and not all(line_axes)
+
+
+# ── Reviews & Ratings ────────────────────────────────────────────────────────
+
+def _add_tracked_item(db, uid, brand, url, item_id):
+    cur = db.execute(
+        "INSERT INTO portfolio_items (user_id, brand, walmart_url, item_id, dedupe_key, "
+        "tracked) VALUES (?,?,?,?,?,1)", (uid, brand, url, item_id, item_id or url.lower()))
+    return cur.lastrowid
+
+
+def _add_fact(db, uid, pid, item_id, rating, reviews, captured_at=None):
+    if captured_at is None:
+        db.execute("INSERT INTO portfolio_item_facts (portfolio_item_id, user_id, "
+                   "walmart_item_id, rating, review_count) VALUES (?,?,?,?,?)",
+                   (pid, uid, item_id, rating, reviews))
+    else:
+        db.execute("INSERT INTO portfolio_item_facts (portfolio_item_id, user_id, "
+                   "walmart_item_id, rating, review_count, captured_at) VALUES (?,?,?,?,?,?)",
+                   (pid, uid, item_id, rating, reviews, captured_at))
+
+
+def test_ratings_score_brand_scoped_latest_and_as_of(app):
+    with app.app_context():
+        db = get_db()
+        uid = create_local_user("rate@example.com", "password123")
+        p1 = _add_tracked_item(db, uid, "Tabasco", "https://w/ip/1", "T1")
+        p2 = _add_tracked_item(db, uid, "Tabasco", "https://w/ip/2", "T2")
+        pc = _add_tracked_item(db, uid, "Frank's", "https://w/ip/3", "F1")
+        # Two snapshots for p1: the newer rating wins (one reading per product).
+        _add_fact(db, uid, p1, "T1", 4.0, 100, "2026-01-01 00:00:00")
+        _add_fact(db, uid, p1, "T1", 4.6, 150, "2026-02-01 00:00:00")
+        _add_fact(db, uid, p2, "T2", 4.8, 50, "2026-02-01 00:00:00")
+        _add_fact(db, uid, pc, "F1", 3.0, 999, "2026-02-01 00:00:00")  # other brand
+        db.commit()
+        # Latest per item, scoped to Tabasco: mean(4.6, 4.8)=4.7; reviews 150+50.
+        assert tracking.ratings_score(db, uid, ["Tabasco"]) == {
+            "avg": 4.7, "rated_count": 2, "review_total": 200}
+        # The competitor brand isn't mixed in.
+        assert tracking.ratings_score(db, uid, ["Frank's"])["avg"] == 3.0
+        # as_of before p1's newer snapshot (and before p2's) sees only p1's 4.0.
+        assert tracking.ratings_score(db, uid, ["Tabasco"], as_of="2026-01-15 00:00:00") == {
+            "avg": 4.0, "rated_count": 1, "review_total": 100}
+        # Empty / unmatched brand → empty result, no crash.
+        assert tracking.ratings_score(db, uid, [])["avg"] is None
+        assert tracking.ratings_score(db, uid, ["Nope"])["avg"] is None
+
+
+def _add_keyword(db, uid, pid, slot, keyword):
+    cur = db.execute(
+        "INSERT INTO portfolio_keywords (portfolio_item_id, user_id, slot, kind, keyword) "
+        "VALUES (?,?,?,?,?)", (pid, uid, slot, "search", keyword))
+    return cur.lastrowid
+
+
+def _add_rank_reading(db, uid, pid, kid, item_id, rank, captured_at):
+    db.execute(
+        "INSERT INTO portfolio_rank_readings (portfolio_item_id, keyword_id, user_id, "
+        "walmart_item_id, captured_at, rank, item_slots, total_slots) "
+        "VALUES (?,?,?,?,?,?,1,10)", (pid, kid, uid, item_id, captured_at, rank))
+
+
+def test_search_rank_tracked_products_and_keywords(app):
+    """The Search Rank slide's per-item tables: products are brand-scoped and
+    best-rank-first; keywords are the de-duplicated union across those items."""
+    with app.app_context():
+        db = get_db()
+        uid = create_local_user("rankdetail@example.com", "password123")
+        gid = _seed_monitoring(db, uid)                    # mine brand = "Tabasco"
+        when = (datetime.now(UTC) - timedelta(days=10)).strftime("%Y-%m-%d")
+        p1 = _add_tracked_item(db, uid, "Tabasco", "https://w/ip/a", "A1")
+        p2 = _add_tracked_item(db, uid, "Tabasco", "https://w/ip/b", "B2")
+        pc = _add_tracked_item(db, uid, "Frank's", "https://w/ip/c", "C3")  # other brand
+        k1 = _add_keyword(db, uid, p1, 1, "best hot sauce")
+        k1b = _add_keyword(db, uid, p1, 2, "tabasco")
+        k2 = _add_keyword(db, uid, p2, 1, "tabasco")       # same term on another item
+        kc = _add_keyword(db, uid, pc, 1, "wing sauce")
+        _add_rank_reading(db, uid, p1, k1, "A1", 4, when)
+        _add_rank_reading(db, uid, p1, k1b, "A1", 6, when)  # p1 avg 5.0 → strong
+        _add_rank_reading(db, uid, p2, k2, "B2", 12, when)  # p2 avg 12 → weak
+        _add_rank_reading(db, uid, pc, kc, "C3", 1, when)   # other brand → excluded
+        db.commit()
+        disc = report.assemble_business_report(
+            db, uid, ci_config.get_group(db, gid, uid), "wow")["discovery"]
+        # Brand-scoped (no Frank's), best rank first.
+        assert [p["avg_rank"] for p in disc["tracked_products"]] == [5.0, 12.0]
+        assert disc["tracked_products"][0]["name"]  # SKU name present for the table
+        # De-duplicated keyword union across the brand's items; Frank's excluded.
+        assert disc["tracked_keywords"] == ["best hot sauce", "tabasco"]
+
+
+def test_brand_placement_marker_rounds_and_clamps():
+    from app.report_pdf import _brand_placement_marker
+    assert _brand_placement_marker("5.1") == 5       # nearest whole slot
+    assert _brand_placement_marker("7.5") == 8        # .5 rounds up
+    assert _brand_placement_marker("1.2") == 1
+    assert _brand_placement_marker("99") == 48        # clamped to the 48-slot grid
+    assert _brand_placement_marker("0.1") == 1        # clamped to slot 1
+    assert _brand_placement_marker("—") is None       # unavailable → no marker
+    assert _brand_placement_marker(None) is None
+
+
+def test_meta_brand_image_prefers_cached_mine_product(tmp_path, monkeypatch):
+    from app import report
+    # mine-first ordering means the first product with a cached file is the brand's own.
+    img = tmp_path / "logo.png"
+    img.write_bytes(b"x")
+    products = [
+        {"brand_type": "mine", "image_path": None},          # mine, nothing cached
+        {"brand_type": "mine", "image_path": str(img)},      # mine, cached → chosen
+        {"brand_type": "competitor", "image_path": "/nope"},
+    ]
+    assert report._brand_image(products) == str(img)
+    # No cached file anywhere → None (slide falls back to the lettered placeholder).
+    assert report._brand_image([{"image_path": None}, {"image_path": "/missing"}]) is None
+
+
+def test_reviews_ratings_card_populated(app):
+    with app.app_context():
+        db = get_db()
+        uid = create_local_user("rrcard@example.com", "password123")
+        gid = _seed_monitoring(db, uid)            # mine brand = "Tabasco"
+        p1 = _add_tracked_item(db, uid, "Tabasco", "https://w/ip/9", "Z9")
+        _add_fact(db, uid, p1, "Z9", 4.5, 320)     # captured now → latest reading
+        db.commit()
+        data = report.assemble_business_report(db, uid, ci_config.get_group(db, gid, uid), "wow")
+        rr = data["cards"]["reviews_ratings"]
+        assert rr["available"] is True
+        assert rr["value"] == "4.5"
+        assert rr["trend"]["unit"] == "rating"
+        assert "320" in rr["caption"]
 
 
 # ── report_store ─────────────────────────────────────────────────────────────
