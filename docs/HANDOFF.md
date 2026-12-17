@@ -1,8 +1,26 @@
 # DISCOtech (ecomm-copilot) — Session Handoff
 
-_Last updated: 2026-12-16 (**Session 67** — hover-value chart-tooltip parity across the Dashboard summary-card trends,
-the Competitive Intelligence multi-brand chart, and the Dashboard opportunity sparklines; **PR #105 OPEN**, branched
-off main `7debb06`, not yet merged/LIVE. Clears backlog item #1. See the **S67** block below. Earlier 2026-12-15:
+_Last updated: 2026-12-16 (**Session 68** — **Reports: add graphs (backlog item #3)**, shipped as **PR #107 MERGED to
+main `cbdd275`, CI + Deploy green → LIVE**. The Business Report decks (PDF via reportlab / PPTX via python-pptx, still
+pure-Python, no API cost) gain charts and per-item detail: the **Summary** slide now shows Discovery Drivers (Avg Rank
++ Share KPIs, dual-axis trend in PDF) and Conversion Drivers (Content Readiness + a **new Reviews & Ratings** tile with
+a red star-rating trend — new `tracking.ratings_score()`, brand-scoped latest-per-item + `as_of`), equal-width panels,
+an auto-shrinking KPI caption, brand-name (not category) on cover/close, and ~20% larger body type on What's Inside /
+Highlights / Discovery Key Insights / Strategic Recommendations. The **Search Rank** slide was rebuilt to mirror the
+on-screen Performance view (Avg Search Rank KPI card + inverted trend chart on top; **Tracked Products** with per-SKU
+color-coded avg rank + **Tracked Keywords** tables below — new `report._tracked_rank_detail()` sources per-item
+rank/keywords from portfolio tracking). A **new "Average Search Rank Of Brand"** slide follows it: a 48-slot page-1
+placement grid with YOUR BRAND marked at the brand's avg rank (nearest whole slot, gold badge) beside a title + brand
+image (`meta.brand_image` = first cached mine-brand product image; lettered placeholder when none). Demo: smooth upward
+rating drift so the star line moves; a **bundled Tabasco brand image** (`app/demo_assets/tabasco.jpg`) that `seed_demo`
+installs into the product-image cache at seed time (`_install_brand_image`). **956 tests** (+13), ruff clean. **Demo
+instance (`/home/deploy/apps/ecomm-copilot-demo`) pulled + reseeded** — it's a separate clone the prod auto-deploy never
+touches (DEMO.md), so it needed its own `git pull` + restart before reseeding; the Tabasco image was then verified
+serving at `/media/ci-product/10294528`. GOTCHA: the brand/report image lookup needs a **digit item_id**
+(`ci_images.product_image_path` rejects non-numeric) — the demo's Tabasco uses `10294528`, so the cache path lines up.
+See the **S68** block below. Prior **Session 67** — hover-value chart-tooltip parity across the Dashboard summary-card trends,
+the Competitive Intelligence multi-brand chart, and the Dashboard opportunity sparklines; **PR #105 MERGED to main
+`7d142a9` → LIVE**. Clears backlog item #1. See the **S67** block below. Earlier 2026-12-15:
 doc catch-up adding the missing **session 66** block below — S66/#95 shipped to main
 `bdb8d42` on 2026-11-10 but was merged without a handoff update, so this header sat at S65 until now). **Session 66
 (#95, LIVE on main `bdb8d42`)** — every Performance trend chart (Search Rank / Share of Search / Content Readiness,
@@ -71,10 +89,11 @@ _Added 2026-12-15. A to-do list for the next working session; nothing here is st
    is now owned by `ricksauls1@gmail.com` with `demo@` as a view-only helper — seed under the owner,
    `--viewer-email demo@...`; see DEMO.md.)
 
-3. **Reports — add graphs.** The generated Business Report decks (PDF via reportlab, PPTX via
-   python-pptx — `app/report_pdf.py` / `app/report_pptx.py`) are currently table/text-based. Add
-   charts/graphs to the decks so they're more visual. Pure-Python render, no API cost (keep it that
-   way — see [[project_ecomm_reporting]]).
+3. **✅ DONE — Session 68 (PR #107 MERGED + LIVE).** Reports — add graphs. The Business Report decks
+   (`app/report_pdf.py` / `app/report_pptx.py`) gained trend charts + per-item detail: Summary
+   Discovery/Conversion driver panels (incl. new Reviews & Ratings), the Search Rank slide rebuilt
+   to the Performance layout, and a new "Average Search Rank Of Brand" placement slide. Pure-Python,
+   no API cost. See the **S68** block below.
 
 4. **Landing-page redesign + repositioning (`app/templates/.../landing.html`).** Two goals together:
    (a) refresh the page to reflect the **current** app (it still advertises the **removed** $250
@@ -86,10 +105,67 @@ _Added 2026-12-15. A to-do list for the next working session; nothing here is st
 
 ---
 
-## Session 67 — Hover-value chart-tooltip parity (PR #105)
+## Session 68 — Reports: charts, Search Rank redesign, brand-placement slide (PR #107, LIVE)
 
-**PR #105 OPEN** (branch `feat/chart-tooltip-parity`, branched off main `7debb06`; **not yet merged/LIVE** — this repo
-disallows GitHub auto-merge, so the user merges manually). Clears **backlog item #1**: every chart surface that lacked
+**PR #107 MERGED to main `cbdd275`, CI run 49961271087 + Deploy 49961746088 green → LIVE on production.** Clears
+**backlog item #3** ("Reports — add graphs"). Pure-Python render throughout (reportlab + python-pptx), **no API cost**.
+**956 tests pass** (+13 over S67's 943 baseline at merge), ruff clean. Both renderers consume the one dict from
+`report.assemble_business_report`; every slide degrades gracefully when `meta.has_data` is False.
+
+**Summary slide (`_summary_slide`).** Split into two equal-width panels: **Discovery Drivers** (Avg Rank + Share KPI
+tiles; PDF overlays a dual-axis Share/Rank trend, PPTX plots the primary metric as a single native series with the 2nd
+KPI in its tile — a shared native axis would squash the mismatched scales) and **Conversion Drivers** (Content
+Readiness + a **new Reviews & Ratings** tile with a red star-rating trend). New `tracking.ratings_score(conn, user_id,
+brands, as_of=None)` mirrors `jobs.readiness_score` — brand-scoped, latest reading per `portfolio_item_id` from
+`portfolio_item_facts.rating`/`review_count`, `as_of` support. KPI caption auto-shrinks to fit its tile; cover / close
+/ doc-title use `meta.brand_name` (mine brands joined) not the category; ~20% larger non-heading type on What's Inside,
+Highlights, Discovery Key Insights, Strategic Recommendations.
+
+**Search Rank slide (`_rank_slide`, rebuilt to the on-screen Performance layout).** Avg Search Rank KPI card (same CI
+figure as Summary, kept consistent) + inverted trend chart across the top; then **Tracked Products** (per-SKU avg rank,
+GREEN ≤ `RANK_STRONG_MAX`=10 else AMBER) and **Tracked Keywords** tables. New `report._tracked_rank_detail()` sources
+these from **per-item tracking** (`portfolio_rank_readings` / `portfolio_keywords` via `portfolio_perf.
+tracked_items_with_readings` + `item_keywords.list_keywords_by_item`) over the trend window — products best-rank-first
+(unranked last), keywords the de-duplicated union sorted alphabetically. So SKU ranks give product-level detail under a
+brand-level headline rather than summing to it exactly (same split the live Performance screen shows). Replaced the old
+brand-vs-competitor avg-rank table + placement grid. New PDF `_slide_table` (caller-set `row_h` so a longer list fits
+its panel; tuple cells `(text,color,bold)` + `right_cols`); PPTX `_table` extended for tuple cells + `right_cols` +
+`row_h` (native editable tables).
+
+**New "Average Search Rank Of Brand" slide (`_brand_rank_slide`, inserted right after Search Rank in BOTH renderers).**
+A 4×12 (48-slot) page-1 placement grid; the brand's avg rank is marked as a blue **YOUR BRAND** cell at the nearest
+whole slot (`_brand_placement_marker` = round-half-up via `int(float(value)+0.5)`, clamped 1..48) with a GOLD value
+badge, beside a left column of title + subtitle + brand image. Image comes from `meta.brand_image` (new
+`report._brand_image()` = first mine-brand product with a cached file, mine-first order); a corrupt/missing image
+degrades to a **lettered placeholder** (brand initial). GOTCHA: `ci_images.product_image_path` only accepts a **digit
+item_id**.
+
+**Demo (`seed_demo.py`).** Weekly fact rating now drifts smoothly upward (no jitter — jitter read as a jagged line).
+New **bundled asset `app/demo_assets/tabasco.jpg`** + `_install_brand_image(spec, item_id)` copies a spec's declared
+`brand_image` into the product-image cache at seed time (the demo site has no live scrape to populate it). Only the
+Tabasco spec declares one for now; other showcase brands fall back to the placeholder. `media/` is gitignored, so the
+asset lives in the repo and the seeder installs it — a force-committed `media/` file would be fragile.
+
+**Ops / deploy (IMPORTANT for the demo).** Prod auto-deploy (`.github/workflows/deploy.yml`) only pulls
+`/home/deploy/apps/ecomm-copilot`; **the demo clone `/home/deploy/apps/ecomm-copilot-demo` is NEVER touched by it**
+(DEMO.md). To land report/demo changes there you must run the **demo update** (`git pull --ff-only` + pip + restart
+both `ecomm-copilot-demo` and `-worker`, DEMO.md:27) **then** the reseed (DEMO.md:33) — reseeding alone runs stale code.
+This session that sequence was run and the Tabasco image verified serving at demo.ecomm-copilot.com/media/ci-product/
+10294528 (image route is `@login_required`).
+
+**Tests (+13, all in `tests/test_report.py`).** `ratings_score` (brand-scoped latest + as_of + empty), reviews-ratings
+card populated, `_tracked_rank_detail` products/keywords (brand-scoped, best-first, deduped union), `_brand_image`
+selection, `_brand_placement_marker` rounding/clamping, trend-line chart draw-or-fallback, PPTX rank-axis reversed,
+meta brand_name. **Files (8):** `app/report.py`, `app/report_pdf.py`, `app/report_pptx.py`, `app/pdf_export.py`,
+`app/tracking.py`, `app/seed_demo.py`, `app/demo_assets/tabasco.jpg` (new), `tests/test_report.py`. **Docs:** this S68
+block is a separate docs PR (`docs/handoff-s68`) on top of main.
+
+---
+
+## Session 67 — Hover-value chart-tooltip parity (PR #105, LIVE)
+
+**PR #105 MERGED to main `7d142a9` → LIVE** (branch `feat/chart-tooltip-parity`, off `7debb06`; this repo disallows
+GitHub auto-merge, so the user merged manually). Clears **backlog item #1**: every chart surface that lacked
 a hover-value tooltip now has one, matching the Performance trend charts (which got theirs in S61 #86). **948 tests
 pass** (+5 over S66's 943), ruff clean, all three surfaces browser-verified on locally-seeded data (no console errors).
 
