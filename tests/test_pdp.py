@@ -137,7 +137,16 @@ def test_pdp_post_csv_no_longer_accepted(client, auth):
         content_type="multipart/form-data",
     )
     assert resp.status_code == 400
-    assert b"555" not in client.get("/app/pdp-scoring/results").data
+    # The rejected CSV enqueues nothing, so the results page shows the
+    # empty-batch state and no scored row for the posted "/ip/555" item.
+    # Assert that directly instead of scanning the page for the bare digits
+    # "555": those also appear in the mtime-based "?v=" cache-buster on every
+    # static asset URL (static_url in app/__init__.py), so on a fresh CI
+    # checkout whose timestamp happened to contain "555" the old substring
+    # check flaked (green on an immediate rerun at a different second).
+    results = client.get("/app/pdp-scoring/results")
+    assert b"No items in this batch" in results.data
+    assert b"/ip/555" not in results.data
 
 
 def test_pdp_post_empty_is_rejected(client, auth):
