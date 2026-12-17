@@ -103,6 +103,17 @@ def _avg_trend(mine_rows: list[dict]) -> dict:
             "values": [round(sum(agg[d]) / len(agg[d]), 1) for d in order]}
 
 
+def _placement_slot(value) -> int | None:
+    """The page-1 grid slot (1..48) an average rank lands in — nearest whole
+    position, clamped to the grid. ``None`` when there's no rank to place. Shared by
+    the per-item placement grids so both renderers mark the same cell as the data
+    layer intends (the brand-card equivalent is ``report_pdf._brand_placement_marker``)."""
+    try:
+        return max(1, min(48, int(float(value) + 0.5)))
+    except (TypeError, ValueError):
+        return None
+
+
 def _tracked_rank_detail(conn, user_id, mine_brands, period) -> dict:
     """Per-item avg search rank + the tracked-keyword union for the Search Rank
     slide's Tracked Products / Tracked Keywords tables (the per-item tracking view),
@@ -113,12 +124,19 @@ def _tracked_rank_detail(conn, user_id, mine_brands, period) -> dict:
     the list is stable regardless of item order. This is sourced from per-item tracking
     (``portfolio_rank_readings`` / ``portfolio_keywords``), so individual SKU ranks give
     product-level detail under the slide's brand-level headline rather than summing to
-    it exactly."""
+    it exactly.
+
+    Each product also carries its cached ``image_path`` (digit item ids only — the
+    cache guards against non-numeric ids) and its placement ``slot`` so the per-item
+    placement slides can render a product thumbnail and mark the right grid cell."""
     start = ci_analysis.period_bounds(period, ci_analysis.TREND_PERIODS - 1)[0]
     end = ci_analysis.period_bounds(period, 0)[1]
     items = portfolio_perf.tracked_items_with_readings(
         conn, user_id, f"{start} 00:00:00", f"{end} 23:59:59", brands=mine_brands)
-    products = [{"name": it["name"], "item_id": it["item_id"], "avg_rank": it["avg_rank"]}
+    products = [{"name": it["name"], "item_id": it["item_id"], "avg_rank": it["avg_rank"],
+                 "slot": _placement_slot(it["avg_rank"]),
+                 "image_path": (ci_images.product_image_path(it["item_id"])
+                                if ci_images.has_product_image(it["item_id"]) else None)}
                 for it in items]
     # Best (lowest) rank first; unranked items sink to the bottom of the table.
     products.sort(key=lambda p: (p["avg_rank"] is None, p["avg_rank"] or 0.0))
@@ -133,6 +151,34 @@ def _tracked_rank_detail(conn, user_id, mine_brands, period) -> dict:
                 keywords.append(k)
     keywords.sort(key=str.lower)
     return {"tracked_products": products, "tracked_keywords": keywords}
+
+
+def _item_share_detail(conn, user_id, mine_brands, period) -> dict:
+    """Per-item Share of Page 1 with organic/paid placement counts, for the per-product
+    share slide. Over the same TREND_PERIODS window as the rank detail: ``share`` is the
+    item's page-1 slots as a two-decimal percentage of the whole page-1 shelf, split into
+    earned (organic) and sponsored (paid) placement counts (organic + paid = held slots).
+    Highest-share first, so the strongest products lead the slide; carries each item's
+    cached image for the product thumbnail."""
+    start = ci_analysis.period_bounds(period, ci_analysis.TREND_PERIODS - 1)[0]
+    end = ci_analysis.period_bounds(period, 0)[1]
+    items = portfolio_perf.tracked_items_with_readings(
+        conn, user_id, f"{start} 00:00:00", f"{end} 23:59:59", brands=mine_brands)
+    cards = []
+    for it in items:
+        held = it["item_slots"]
+        # Sponsored can't exceed the slots the item holds; clamp so organic stays ≥ 0
+        # even if split and blended sums disagree on a partially-migrated window.
+        paid = min(it["sponsored_slots"], held)
+        cards.append({
+            "name": it["name"], "item_id": it["item_id"],
+            "image_path": (ci_images.product_image_path(it["item_id"])
+                           if ci_images.has_product_image(it["item_id"]) else None),
+            "share": round(100 * held / it["total_slots"], 2) if it["total_slots"] else None,
+            "organic": held - paid, "paid": paid,
+        })
+    cards.sort(key=lambda c: (c["share"] is None, -(c["share"] or 0.0)))
+    return {"item_shares": cards}
 
 
 def _period_metric_trend(conn, user_id, brands, period, score_fn) -> dict:
@@ -574,11 +620,16 @@ def assemble_business_report(conn, user_id: int, group, period: str) -> dict:
     discovery = {
         "avg_ranks": avg_ranks, "rank_rows": rank_rows, "rank_map": rank_map,
         "sos_rows": sos_rows, "brand_sos_rows": brand_sos_rows, "share_rows": share_rows,
-        "mix": _mix(sos_rows),
+        # Current-period organic/paid split + the stacked organic/paid SOV trend.
+        "mix": {**_mix(sos_rows),
+                "trend": ci_analysis.monitoring_placement_mix_trend(conn, group_id, period)
+                if has_data else {"dates": [], "organic": [], "paid": []}},
         "no_rank_keywords": _no_rank_keywords(share_rows),
         "competitor_led_keywords": _competitor_led_keywords(share_rows),
         # Per-item Tracked Products + Tracked Keywords for the Search Rank slide.
         **_tracked_rank_detail(conn, user_id, mine_brands, period),
+        # Per-item Share of Page 1 (organic/paid counts) for the per-product share slide.
+        **_item_share_detail(conn, user_id, mine_brands, period),
     }
 
     # ── Content Readiness (independent of CI period data). ─────────────────────

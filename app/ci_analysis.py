@@ -504,6 +504,29 @@ def monitoring_brand_share_of_shelf(conn, group_id, period, today=None) -> list[
     return _assemble_share_over_period(conn, group_id, period, today, _brand_share_of_shelf_range)
 
 
+def monitoring_placement_mix_trend(conn, group_id, period, today=None) -> dict:
+    """Mine-brand Organic vs. Paid share of page 1 across the last ``TREND_PERIODS``
+    periods (oldest→newest), for the Placement-Mix slide's stacked bars.
+
+    Each point is the mine brand's organic and sponsored page-1 cards as a percentage
+    of *all* page-1 cards that period, so the two segments stack to the brand's total
+    page-1 share (the Share-of-Shelf headline). Periods with nothing scraped are
+    skipped so the bars don't read a false zero. Returns ``{dates, organic, paid}``.
+    """
+    dates, organic, paid = [], [], []
+    for i in range(TREND_PERIODS - 1, -1, -1):
+        start, end = period_bounds(period, i, today)
+        rows = _share_of_shelf_range(conn, group_id, start, end)
+        grand_total = sum(r["total"] for r in rows)
+        if not grand_total:
+            continue
+        mine = [r for r in rows if r["type"] == "mine"]
+        organic.append(round(100 * sum(r["organic"] for r in mine) / grand_total, 2))
+        paid.append(round(100 * sum(r["sponsored"] for r in mine) / grand_total, 2))
+        dates.append(period_label(period, i, today))
+    return {"dates": dates, "organic": organic, "paid": paid}
+
+
 # ── Tracked shelf share (the dashboard's "Discoverability" headline) ─────────────
 
 def _tracked_shelf_share_range(conn, group_id, start, end) -> dict:

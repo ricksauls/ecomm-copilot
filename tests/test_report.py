@@ -374,6 +374,120 @@ def test_brand_placement_marker_rounds_and_clamps():
     assert _brand_placement_marker(None) is None
 
 
+def test_placement_slot_rounds_and_clamps():
+    """The per-item slot shares the brand marker's rounding/clamping, over floats."""
+    assert report._placement_slot(4.8) == 5          # nearest whole slot
+    assert report._placement_slot(7.5) == 8           # .5 rounds up
+    assert report._placement_slot(0.1) == 1           # clamped to slot 1
+    assert report._placement_slot(99) == 48           # clamped to the 48-slot grid
+    assert report._placement_slot(None) is None       # unranked → no slot
+
+
+def test_tracked_products_carry_slot_and_image(app):
+    """Each tracked product gets its placement slot and a cached-image path (None when
+    nothing is cached), so the per-item placement slides can draw and mark the grid."""
+    with app.app_context():
+        db = get_db()
+        uid = create_local_user("slotdetail@example.com", "password123")
+        gid = _seed_monitoring(db, uid)
+        when = (datetime.now(UTC) - timedelta(days=10)).strftime("%Y-%m-%d")
+        p1 = _add_tracked_item(db, uid, "Tabasco", "https://w/ip/a", "A1")
+        k1 = _add_keyword(db, uid, p1, 1, "tabasco")
+        _add_rank_reading(db, uid, p1, k1, "A1", 5, when)     # avg 5.0 → slot 5
+        db.commit()
+        prod = report.assemble_business_report(
+            db, uid, ci_config.get_group(db, gid, uid), "wow")["discovery"]["tracked_products"][0]
+        assert prod["slot"] == 5
+        assert "image_path" in prod and prod["image_path"] is None  # no cached image
+
+
+def test_item_placement_pages_chunks_ranked_only():
+    """Ranked items pair two-per-slide; unranked items (no slot) are dropped."""
+    from app.report_pdf import _item_placement_pages
+    data = {"discovery": {"tracked_products": [
+        {"name": "A", "slot": 3}, {"name": "B", "slot": 8},
+        {"name": "C", "slot": 12}, {"name": "D", "slot": None},  # unranked → skipped
+    ]}}
+    pages = _item_placement_pages(data)
+    assert [[p["name"] for p in pg] for pg in pages] == [["A", "B"], ["C"]]
+
+
+def test_renderers_include_item_placement_slides(app):
+    """With ranked tracked items, both decks gain per-item placement slides after the
+    brand view and still render (PDF magic bytes / a valid PPTX zip)."""
+    from app.report_pdf import _item_placement_pages, build_business_report_pdf
+    from app.report_pptx import build_business_report_pptx
+    with app.app_context():
+        db = get_db()
+        uid = create_local_user("itemplace@example.com", "password123")
+        gid = _seed_monitoring(db, uid)
+        when = (datetime.now(UTC) - timedelta(days=10)).strftime("%Y-%m-%d")
+        for i, iid in enumerate(("A1", "B2"), 1):
+            pid = _add_tracked_item(db, uid, "Tabasco", f"https://w/ip/{iid}", iid)
+            kid = _add_keyword(db, uid, pid, 1, "tabasco")
+            _add_rank_reading(db, uid, pid, kid, iid, i * 4, when)  # ranks 4, 8
+        db.commit()
+        data = report.assemble_business_report(db, uid, ci_config.get_group(db, gid, uid), "wow")
+    # Two ranked items → one placement page (pair).
+    assert len(_item_placement_pages(data)) == 1
+    assert build_business_report_pdf(data)[:5] == b"%PDF-"
+    assert zipfile.is_zipfile(io.BytesIO(build_business_report_pptx(data)))
+
+
+def _add_slot_reading(db, uid, pid, kid, item_id, rank, held, total, sponsored, when):
+    db.execute(
+        "INSERT INTO portfolio_rank_readings (portfolio_item_id, keyword_id, user_id, "
+        "walmart_item_id, captured_at, rank, item_slots, total_slots, item_sponsored_slots) "
+        "VALUES (?,?,?,?,?,?,?,?,?)", (pid, kid, uid, item_id, when, rank, held, total, sponsored))
+
+
+def test_item_share_detail_counts_and_share(app):
+    """Per-item Share of Page 1: two-decimal share + organic/paid placement counts
+    (organic = held − sponsored), highest-share first; both decks still render."""
+    from app.report_pdf import _item_share_pages, build_business_report_pdf
+    from app.report_pptx import build_business_report_pptx
+    with app.app_context():
+        db = get_db()
+        uid = create_local_user("ishare@example.com", "password123")
+        gid = _seed_monitoring(db, uid)
+        when = (datetime.now(UTC) - timedelta(days=10)).strftime("%Y-%m-%d %H:%M:%S")
+        p1 = _add_tracked_item(db, uid, "Tabasco", "https://w/ip/a", "A1")
+        p2 = _add_tracked_item(db, uid, "Tabasco", "https://w/ip/b", "B2")
+        k1 = _add_keyword(db, uid, p1, 1, "hot sauce")
+        k2 = _add_keyword(db, uid, p2, 1, "hot sauce")
+        _add_slot_reading(db, uid, p1, k1, "A1", 4, 6, 264, 3, when)  # 2.27%, 3 organic / 3 paid
+        _add_slot_reading(db, uid, p2, k2, "B2", 7, 3, 264, 0, when)  # 1.14%, 3 organic / 0 paid
+        db.commit()
+        data = report.assemble_business_report(db, uid, ci_config.get_group(db, gid, uid), "wow")
+        shares = data["discovery"]["item_shares"]
+        assert [(s["share"], s["organic"], s["paid"]) for s in shares] == [(2.27, 3, 3), (1.14, 3, 0)]
+        assert "image_path" in shares[0]  # carries the product-image path (None when uncached)
+        assert len(_item_share_pages(data)) == 1
+        assert build_business_report_pdf(data)[:5] == b"%PDF-"
+        assert zipfile.is_zipfile(io.BytesIO(build_business_report_pptx(data)))
+
+
+def test_item_share_pages_chunks_five():
+    """Tracked products pack five-per-slide for the per-product share grid."""
+    from app.report_pdf import _item_share_pages
+    data = {"discovery": {"item_shares": [{"name": str(i)} for i in range(7)]}}
+    assert [len(p) for p in _item_share_pages(data)] == [5, 2]
+
+
+def test_placement_mix_trend_organic_paid_of_whole_shelf(app):
+    """The Placement-Mix trend: mine organic + paid as % of the WHOLE page-1 shelf per
+    period (so the two stack to the brand's total share). _seed_monitoring gives mine
+    4 organic + 2 sponsored of an 18-card shelf → 22.22% / 11.11%."""
+    with app.app_context():
+        db = get_db()
+        uid = create_local_user("mixtrend@example.com", "password123")
+        gid = _seed_monitoring(db, uid)
+        trend = report.assemble_business_report(
+            db, uid, ci_config.get_group(db, gid, uid), "wow")["discovery"]["mix"]["trend"]
+        assert len(trend["organic"]) == len(trend["paid"]) == len(trend["dates"])
+        assert (trend["organic"][-1], trend["paid"][-1]) == (22.22, 11.11)
+
+
 def test_meta_brand_image_prefers_cached_mine_product(tmp_path, monkeypatch):
     from app import report
     # mine-first ordering means the first product with a cached file is the brand's own.
